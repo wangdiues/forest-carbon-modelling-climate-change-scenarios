@@ -43,8 +43,9 @@ def download_biomass_data(year, output_path=None):
         print(f"Dimensions: {ds.dims}")
         
         # Subset to Bhutan region
+        # ESA CCI lat is descending (90 -> -90), so slice must be (max, min)
         ds_bhutan = ds.sel(
-            lat=slice(bhutan_bbox['lat_min'], bhutan_bbox['lat_max']),
+            lat=slice(bhutan_bbox['lat_max'], bhutan_bbox['lat_min']),
             lon=slice(bhutan_bbox['lon_min'], bhutan_bbox['lon_max'])
         )
         

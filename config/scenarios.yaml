@@ -1,0 +1,154 @@
+project:
+  name: forest-carbon-bhutan
+  output_dir: outputs
+  runs_subdir: runs
+  latest_manifest_name: OUTPUT_MANIFEST.csv
+  version_outputs: true
+  write_latest_manifest: true
+
+runtime:
+  log_level: INFO
+  overwrite: false
+  max_workers: 0
+
+rasters:
+  agb_2014: data/rasters/AGB_2014_500m.tif
+  agb_2020: data/rasters/AGB_2020_500m.tif
+  agb_2024_projected: outputs/rasters/AGB_2024_projected_500m.tif
+  agb_ensemble_100m: outputs/rasters/AGB_Ensemble_100m.tif
+  bgb_2014: outputs/rasters/BGB_2014_500m.tif
+  bgb_2020: outputs/rasters/BGB_2020_500m.tif
+  bgb_2024: outputs/rasters/BGB_2024_500m.tif
+  bgb_ensemble_100m: outputs/rasters/BGB_Ensemble_100m.tif
+  evi_2014: data/rasters/EVI_mean_2014_500m.tif
+  evi_2020: data/rasters/EVI_mean_2020_500m.tif
+  evi_slope: data/rasters/EVI_slope_2014_2020_500m.tif
+  sentinel_ndvi: data/rasters/Sentinel-2/NDVI/sentinel2_ndvi_30m.tif
+  sentinel_rededge: data/rasters/Sentinel-2/RedEdge/sentinel2_rededge_30m.tif
+  dem: data/rasters/Topography/SRTM_DEM/DEM_Bhutan_12.5NG.tif
+  slope: data/rasters/Topography/Slope/srtm_slope_30m.tif
+  aspect: data/rasters/Topography/Aspect/srtm_aspect_30m.tif
+  esa_agb_2020: data/rasters/AGB_2020_100m.tif
+  sentinel_sar_vv: data/rasters/Sentinel-1/VV/sentinel1_vv_30m.tif
+  sentinel_sar_vh: data/rasters/Sentinel-1/VH/sentinel1_vh_30m.tif
+  npp_dir: data/rasters/NPP_2014-2024
+  npp_pattern: NPP_Bhutan_{year}.tif
+
+vectors:
+  lcmp: data/shapefiles/LandCover/LCMP_2016/LULC2016.shp
+  forest_type: data/shapefiles/LandCover/Forest_types/ForestTypeMap.shp
+  forest_type_column: ForTyp
+  forest_mask_column: ForTyp
+  forest_mask_values:
+    - Blue Pine Forest
+    - Chirpine Forest
+    - Cool Broadleaved Forest
+    - Dry Alpine Scrub
+    - Evergreen Oak Forest
+    - Fir Forest
+    - Hemlock Forest
+    - Juniper Rhododendron Scrub
+    - Spruce Forest
+    - Subtropical Forest
+    - Warm Broadleaved Forest
+
+tables:
+  gedi_csv: data/tables/GEDI_L4A/gedi_l4a_bhutan.csv
+  nfi_csv: data/tables/NFI_Field_Data/NFI_plots.csv
+
+columns:
+  gedi:
+    longitude: lon
+    latitude: lat
+    agb_observed: agb_gedi
+  nfi:
+    longitude: longitude
+    latitude: latitude
+    agb_observed: AGB
+    bgb_observed: BGB
+    forest_type: Forest_Type
+    dzongkhag: Dzongkhag
+    protected_area: Protected_Area
+
+science:
+  carbon_fraction: 0.47
+  co2_conversion_factor: 3.67
+  base_year: 2014
+  projection_base_year: 2020
+  target_year: 2024
+  nfi_forest_area_mha: 2.677    # Bhutan NFI Vol.II 2023 Table 3.1: 523.87 MtC / 195.73 tC/ha = 2.677 Mha
+  root_shoot_ratios:
+    # Keys match ForTyp values in data/shapefiles/LandCover/Forest_types/ForestTypeMap.shp
+    # Ratios from IPCC 2006 Guidelines for National Greenhouse Gas Inventories, Table 4.4
+    Blue Pine Forest: 0.22          # temperate conifer
+    Chirpine Forest: 0.24           # subtropical conifer (Pinus roxburghii)
+    Cool Broadleaved Forest: 0.20   # temperate broadleaf
+    Dry Alpine Scrub: 0.27          # scrubland / shrubland
+    Evergreen Oak Forest: 0.20      # broadleaf evergreen
+    Fir Forest: 0.25                # boreal/subalpine conifer
+    Hemlock Forest: 0.22            # temperate conifer
+    Juniper Rhododendron Scrub: 0.27  # alpine scrub
+    Non Forest: 0.0                 # excluded from BGB estimation
+    Spruce Forest: 0.22             # temperate conifer
+    Subtropical Forest: 0.24        # subtropical broadleaf
+    Warm Broadleaved Forest: 0.20   # tropical/warm broadleaf
+
+modeling:
+  random_seed: 42
+  cv_folds: 10
+  n_estimators: 500
+  max_features: 3
+  ensemble_reference_r2: 0.75
+  npp_significance_level: 0.05
+  npp_min_observations: 4
+  npp_chunk_size: 25000
+  predictor_features:
+    - ndvi
+    - red_edge
+    - elevation
+    - slope
+    - aspect
+    - sar_vv
+    - sar_vh
+
+gee:
+  aoi_feature_collection: USDOS/LSIB_SIMPLE/2017
+  aoi_filter_property: country_na
+  aoi_filter_value: Bhutan
+  export_folder_agb_evi: Forest_Carbon_Bhutan
+  export_folder_npp: Forest_Carbon_Bhutan_NPP
+  modis_evi_collection: MODIS/061/MOD13Q1
+  modis_npp_collection: MODIS/061/MOD17A3HGF
+  lcmp_asset: users/your_user/lcmp_bhutan_shapefile
+  agb_2014_asset: null
+  agb_2020_asset: null
+  modis_scale: 500
+
+cmip:
+  cmip6_dir: data/rasters/CMIP6_Bioclims
+  historical_subdir: historical/1986_2015/historical
+  gcm_periods:
+    - 2021_2050
+    - 2051_2080
+    - 2071_2100
+  ssps:
+    - ssp126
+    - ssp245
+    - ssp370
+    - ssp585
+  n_bioclim_vars: 19
+
+soil:
+  soc_dir: data/rasters/Soil/SoilGrids_SOC
+  bdod_dir: data/rasters/Soil/BulkDensity
+  ocs_0_30_mean: data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_mean.tif
+  ocs_0_30_forest_masked: data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_mean_forest_masked.tif
+  ocs_0_30_q05: data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_Q0.05.tif
+  ocs_0_30_q95: data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_Q0.95.tif
+  clay_dir: data/rasters/Soil/Texture
+  disturbance_lossyear: data/rasters/Disturbances/Forest_Loss/Hansen_lossyear.tif
+  disturbance_fire: data/rasters/Disturbances/Fire/MODIS_BurnedArea_2014_2024.tif
+  combustion_fraction: 0.35
+  litter_tCha: 7.37     # Bhutan NFI Vol.II 2023 Table 3.2: 7.37 tC/ha (15.67 t/ha biomass × 0.47)
+  deadwood_tCha: 3.16   # Bhutan NFI Vol.II 2023 Table 3.2: 3.16 tC/ha (6.72 t/ha biomass × 0.47)
+  mc_iterations: 1000

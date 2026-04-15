@@ -1,83 +1,115 @@
+// =============================================================================
+// GEE Script 02 — MODIS NPP Annual Export (2014–2024)
+// Project  : Bhutan Forest Carbon Modelling
+// Author   : Forest Carbon Team
+// Updated  : 2026-04-11
+// =============================================================================
+//
+// PURPOSE:
+//   Export 11 annual MODIS NPP rasters (2014–2024) clipped to Bhutan's forest
+//   pixels. Used in the NPP trend analysis stage of the pipeline.
+//
+// INPUTS:
+//   - AOI       : projects/concise-orb-492302-p8/assets/bhutan
+//   - Collection: MODIS/061/MOD17A3HGF (annual, 500m, Npp band)
+//   - Forest mask derived from Hansen treecover2000 >= 10%
+//     (LCMP-based mask not needed — Hansen gives sufficient forest filtering)
+//
+// OUTPUTS (saved to Google Drive → Forest_Carbon_Bhutan_NPP/):
+//   - NPP_Bhutan_2014.tif … NPP_Bhutan_2024.tif
+//   → data/rasters/NPP_2014-2024/NPP_Bhutan_{year}.tif
+//
+// UNITS:
+//   - Raw Npp band unit: kg C / m² (scale factor 0.0001)
+//   - After conversion: g C / m² / year
+//
+// RESOLUTION: 500m (native MODIS MOD17 projection)
+//
+// NOTES:
+//   - MOD17A3HGF is the gap-filled annual NPP product (HGF = hole-filled)
+//   - Forest mask threshold: treecover2000 >= 10% (Hansen GFC)
+//   - Non-forest and water pixels are masked (NoData in output)
+//   - To change threshold, edit FOREST_COVER_MIN below
+// =============================================================================
 
-// MASTER PROMPT: Forest Carbon Modeling for Bhutan (GEE + R)
-// SECTION: 3.8 Time-Series Net Primary Productivity (NPP) Trend Analysis
-// GEE Script: Preprocess and Export Annual NPP Data
-// Author: Gemini
-// Date: 2025-07-22
+// -----------------------------------------------------------------------------
+// 1. CONFIGURATION
+// -----------------------------------------------------------------------------
 
-//----------------------------------------------------------------------------------
-// 1. SETUP & AOI
-//----------------------------------------------------------------------------------
+var AOI              = ee.FeatureCollection('projects/concise-orb-492302-p8/assets/bhutan');
+var EXPORT_FOLDER    = 'Forest_Carbon_Bhutan';  // same folder as all other scripts
+var START_YEAR       = 2014;
+var END_YEAR         = 2024;
+var FOREST_COVER_MIN = 10;  // % tree cover threshold for forest mask
 
-// Define Area of Interest (AOI): Bhutan
-var aoi = ee.FeatureCollection("USDOS/LSIB_SIMPLE/2017")
-  .filter(ee.Filter.eq('country_na', 'Bhutan'));
-Map.centerObject(aoi, 7);
+// Export at 500m in WGS84 — avoids MODIS sinusoidal CRS parsing errors
+var MODIS_SCALE = 500;
 
-// Load LCMP data to create a forest mask.
-// **USER: You may need to adjust the property and values to correctly select forests.**
-// This example assumes forest classes are identifiable. Here, we assume they are not "Water" or "Snow/Glacier".
-var lcmp = ee.FeatureCollection('users/your_user/lcmp_bhutan_shapefile'); // <-- USER: REPLACE WITH YOUR ASSET PATH
-var forestMask = ee.Image(0).toByte().paint(lcmp, 1); // Create a mask from the feature collection
+Map.centerObject(AOI, 7);
 
-// Define projection and scale
-var modisProjection = ee.ImageCollection('MODIS/061/MOD17A3HGF').first().projection();
-var modisScale = 500;
+// -----------------------------------------------------------------------------
+// 2. FOREST MASK (Hansen treecover2000)
+// -----------------------------------------------------------------------------
 
-//----------------------------------------------------------------------------------
-// 2. LOAD & PROCESS NPP DATA (2014-2024)
-//----------------------------------------------------------------------------------
+var forestMask = ee.Image('UMD/hansen/global_forest_change_2023_v1_11')
+  .select('treecover2000')
+  .gte(FOREST_COVER_MIN)
+  .clip(AOI);
 
-// Load MODIS NPP data collection.
-var nppCollection = ee.ImageCollection('MODIS/061/MOD17A3HGF')
-  .filterDate('2014-01-01', '2024-12-31')
+Map.addLayer(forestMask.selfMask(), {palette: ['green']}, 'Forest Mask', false);
+
+// -----------------------------------------------------------------------------
+// 3. LOAD MODIS NPP COLLECTION
+// -----------------------------------------------------------------------------
+
+var nppCol = ee.ImageCollection('MODIS/061/MOD17A3HGF')
+  .filterDate(START_YEAR + '-01-01', END_YEAR + '-12-31')
+  .filterBounds(AOI)
   .select('Npp');
 
-// Define the years for the analysis
-var years = ee.List.sequence(2014, 2024);
+// -----------------------------------------------------------------------------
+// 4. PROCESS AND EXPORT EACH YEAR
+// -----------------------------------------------------------------------------
 
-// Function to process each year's NPP image
-var processNPP = function(year) {
-  // Get the image for the specific year
-  var annualNPP = nppCollection.filter(ee.Filter.calendarRange(year, year, 'year')).first();
-  
-  // Apply scale factor and convert units
-  // Raw unit is kg*C/m^2. Scale factor is 0.0001.
-  // Result is g*C/m^2/year (kg -> g = * 1000)
-  var nppProcessed = annualNPP.multiply(0.0001).multiply(1000)
-    .rename('NPP_gC_m2_yr');
-    
-  // Apply the forest mask and clip to AOI
-  return nppProcessed.updateMask(forestMask).clip(aoi);
-};
+var years = ee.List.sequence(START_YEAR, END_YEAR);
 
-//----------------------------------------------------------------------------------
-// 3. EXPORT ANNUAL NPP RASTERS
-//----------------------------------------------------------------------------------
-
-// Define export folder in your Google Drive
-var exportFolder = 'Forest_Carbon_Bhutan_NPP';
-
-// Loop through each year and export the processed NPP image
 years.evaluate(function(yearList) {
-  for (var i = 0; i < yearList.length; i++) {
-    var year = yearList[i];
-    var imageToExport = processNPP(year);
-    
+  yearList.forEach(function(year) {
+
+    // Get the single annual image for this year
+    var annualNPP = nppCol
+      .filter(ee.Filter.calendarRange(year, year, 'year'))
+      .first();
+
+    // Apply scale factor: raw (kg C/m²) × 0.0001 × 1000 → g C/m²/yr
+    var nppProcessed = annualNPP
+      .multiply(0.0001).multiply(1000)
+      .updateMask(forestMask)
+      .clip(AOI)
+      .rename('NPP_gC_m2_yr')
+      .set('year', year);
+
     Export.image.toDrive({
-      image: imageToExport,
-      description: 'NPP_Bhutan_' + year,
-      folder: exportFolder,
-      fileNamePrefix: 'NPP_Bhutan_' + year,
-      region: aoi.geometry(),
-      scale: modisScale,
-      crs: modisProjection.crs(),
-      maxPixels: 1e10
+      image          : nppProcessed,
+      description    : 'NPP_Bhutan_' + year,
+      folder         : EXPORT_FOLDER,
+      fileNamePrefix : 'NPP_Bhutan_' + year,
+      region         : AOI.geometry().bounds(),
+      scale          : MODIS_SCALE,
+      crs            : 'EPSG:4326',
+      maxPixels      : 1e10
     });
-  }
+  });
+
+  print('NPP export tasks created for years ' + START_YEAR + '–' + END_YEAR);
+  print('Go to Tasks tab and click Run on each of the ' +
+    (END_YEAR - START_YEAR + 1) + ' tasks.');
 });
 
-// Add an example layer to the map for visualization
-var npp2024 = processNPP(2024);
-var nppVisParams = {min: 200, max: 1500, palette: ['#a50026','#d73027','#f46d43','#fdae61','#fee08b','#ffffbf','#d9ef8b','#a6d96a','#66bd63','#1a9850','#006837']};
-Map.addLayer(npp2024, nppVisParams, 'NPP 2024 (g C/m^2/yr)');
+// Preview latest year on map
+var npp2024 = nppCol.filter(ee.Filter.calendarRange(2024, 2024, 'year')).first()
+  .multiply(0.0001).multiply(1000).updateMask(forestMask).clip(AOI);
+Map.addLayer(npp2024, {
+  min: 200, max: 1500,
+  palette: ['#a50026','#f46d43','#fee08b','#d9ef8b','#66bd63','#006837']
+}, 'NPP 2024 (g C/m²/yr)');

@@ -1,0 +1,36 @@
+# Security: Project credentials
+credentials/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+coverage.xml
+.coverage
+
+# Large binary data (tracked via data/INPUT_CHECKSUMS.json instead)
+data/rasters/
+data/shapefiles/
+data/tables/
+*.nc
+*.h5
+*.hdf5
+
+# Pipeline outputs (too large for git)
+outputs/runs/
+outputs/FINAL/
+outputs/rasters/
+
+# Logs and temp files
+*.log
+echo
+"EXIT*"
+"New Text Document.txt"
+climate_proj_run.log
+climate_proj_stderr.log
+climate_proj_stdout.log
