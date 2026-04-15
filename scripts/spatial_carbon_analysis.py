@@ -9,12 +9,12 @@ from shapely.geometry import mapping
 from shapely.ops import unary_union
 from pathlib import Path
 
-RUN   = Path("outputs/runs/20260413T013431Z_0466625")
+RUN   = Path("outputs/FINAL")
 C2014 = RUN / "rasters/final_carbon_products/Carbon_CO2_2014.tif"
 C2020 = RUN / "rasters/final_carbon_products/Carbon_CO2_2020.tif"
 C2024 = RUN / "rasters/final_carbon_products/Carbon_CO2_2024.tif"
 SEQ   = RUN / "rasters/final_carbon_products/Annual_Carbon_Sequestration_Rate.tif"
-AGB   = Path("outputs/rasters/AGB_Ensemble_100m.tif")
+AGB   = RUN / "rasters/AGB_Ensemble_100m.tif"
 SOC   = Path("data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_mean.tif")
 OUT   = Path("outputs/tables")
 OUT.mkdir(parents=True, exist_ok=True)
