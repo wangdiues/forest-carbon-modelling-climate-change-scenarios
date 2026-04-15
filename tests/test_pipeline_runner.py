@@ -18,7 +18,7 @@ from forest_carbon.constants import PIPELINE_STAGES
 def test_normalize_stages_defaults_to_full_pipeline() -> None:
     stages = normalize_stages(None)
     assert stages[0] == "agb_projection"
-    assert stages[-1] == "uncertainty"
+    assert stages[-1] == "figures"
 
 
 def test_normalize_stages_full_list_matches_constant() -> None:

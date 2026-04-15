@@ -25,6 +25,7 @@ from .pipelines import (
     climate_projection,
     disturbance,
     ensemble_agb,
+    figures,
     npp_trends,
     soc_modeling,
     uncertainty,
@@ -44,6 +45,7 @@ STAGE_FUNCTIONS = {
     "disturbance": disturbance.run,
     "climate_projection": climate_projection.run,
     "uncertainty": uncertainty.run,
+    "figures": figures.run,
 }
 
 # Canonical upstream dependencies for each stage.  Stages with no entry have
@@ -57,6 +59,7 @@ STAGE_DEPENDENCIES: dict[str, list[str]] = {
     "climate_projection": ["carbon_stock"],
     "uncertainty": ["carbon_stock"],
     "validation": ["bgb_estimation"],
+    "figures": ["uncertainty", "disturbance", "climate_projection", "validation", "npp_trends"],
 }
 
 

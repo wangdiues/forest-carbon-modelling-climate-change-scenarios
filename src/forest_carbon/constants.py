@@ -31,6 +31,7 @@ PIPELINE_STAGES = (
     "disturbance",
     "climate_projection",
     "uncertainty",
+    "figures",
 )
 
 DEFAULT_WORLD_COVER_TILES = (
