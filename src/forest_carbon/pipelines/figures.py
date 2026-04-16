@@ -31,6 +31,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import rasterio as rio
+
 import geopandas as gpd
 import matplotlib
 matplotlib.use("Agg")
@@ -608,6 +610,586 @@ def _map_pa_vs_nonpa(pa_shp: gpd.GeoDataFrame, pa_m: gpd.GeoDataFrame,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# RASTER MAP HELPERS
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _show_raster(
+    raster_path: Path,
+    dzg: gpd.GeoDataFrame,
+    out: Path,
+    title: str,
+    cmap: str,
+    unit_label: str,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    center_zero: bool = False,
+) -> None:
+    """Read a GeoTIFF (EPSG:4326 assumed) and save a map PNG with Dzongkhag overlay."""
+    with rio.open(raster_path) as src:
+        data = src.read(1).astype(float)
+        nd = src.nodata
+        if nd is not None:
+            try:
+                if not np.isnan(float(nd)):
+                    data[data == nd] = np.nan
+            except (ValueError, TypeError):
+                pass
+        data[data <= -9990] = np.nan
+        b = src.bounds
+        extent = [b.left, b.right, b.bottom, b.top]
+
+    finite = data[np.isfinite(data)]
+    if len(finite) == 0:
+        LOGGER.warning("_show_raster: all-NaN raster %s — skipping", raster_path.name)
+        return
+    if vmin is None:
+        vmin = float(np.nanpercentile(finite, 2))
+    if vmax is None:
+        vmax = float(np.nanpercentile(finite, 98))
+    if center_zero:
+        absmax = max(abs(vmin), abs(vmax))
+        vmin, vmax = -absmax, absmax
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    im = ax.imshow(data, extent=extent, cmap=cmap, vmin=vmin, vmax=vmax,
+                   origin="upper", aspect="auto", interpolation="none")
+    dzg.plot(ax=ax, color="none", edgecolor="#555", linewidth=0.5)
+    fig.colorbar(im, ax=ax, fraction=0.025, pad=0.01, shrink=0.8).set_label(unit_label, fontsize=9)
+    _bhutan_extent(ax, dzg)
+    ax.set_title(title, fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _show_raster_diff(
+    path_a: Path,
+    path_b: Path,
+    dzg: gpd.GeoDataFrame,
+    out: Path,
+    title: str,
+    unit_label: str,
+    cmap: str = "RdYlGn",
+) -> None:
+    """Compute (B − A) and display as a diverging raster map."""
+    def _read(p: Path):
+        with rio.open(p) as src:
+            d = src.read(1).astype(float)
+            nd = src.nodata
+            if nd is not None:
+                try:
+                    if not np.isnan(float(nd)):
+                        d[d == nd] = np.nan
+                except (ValueError, TypeError):
+                    pass
+            d[d <= -9990] = np.nan
+            b = src.bounds
+            return d, [b.left, b.right, b.bottom, b.top]
+
+    da, extent = _read(path_a)
+    db, _ = _read(path_b)
+    if da.shape != db.shape:
+        LOGGER.warning("_show_raster_diff: shape mismatch %s vs %s — skipping", da.shape, db.shape)
+        return
+    diff = db - da
+    diff[~np.isfinite(diff)] = np.nan
+    finite = diff[np.isfinite(diff)]
+    if len(finite) == 0:
+        return
+    absmax = float(np.nanpercentile(np.abs(finite), 98))
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    im = ax.imshow(diff, extent=extent, cmap=cmap, vmin=-absmax, vmax=absmax,
+                   origin="upper", aspect="auto", interpolation="none")
+    dzg.plot(ax=ax, color="none", edgecolor="#555", linewidth=0.5)
+    fig.colorbar(im, ax=ax, fraction=0.025, pad=0.01, shrink=0.8).set_label(unit_label, fontsize=9)
+    _bhutan_extent(ax, dzg)
+    ax.set_title(title, fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+# ── raster map wrappers (one per output) ─────────────────────────────────────
+
+def _rmap_agb_2014(agb_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(agb_path, dzg, out, "Above-Ground Biomass 2014 (Mg/ha)", "YlGn", "AGB (Mg/ha)")
+
+
+def _rmap_agb_2020(agb_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(agb_path, dzg, out, "Above-Ground Biomass 2020 (Mg/ha)", "YlGn", "AGB (Mg/ha)")
+
+
+def _rmap_bgb_2014(bgb_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(bgb_path, dzg, out, "Below-Ground Biomass Carbon 2014 (tC/ha)", "YlOrBr", "BGB (tC/ha)")
+
+
+def _rmap_bgb_2020(bgb_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(bgb_path, dzg, out, "Below-Ground Biomass Carbon 2020 (tC/ha)", "YlOrBr", "BGB (tC/ha)")
+
+
+def _rmap_carbon_stock_2014(carbon_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(carbon_path, dzg, out, "Total Forest Carbon Stock 2014 (tC/ha)", "YlGn", "tC/ha")
+
+
+def _rmap_carbon_stock_2020(carbon_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(carbon_path, dzg, out, "Total Forest Carbon Stock 2020 (tC/ha)", "YlGn", "tC/ha")
+
+
+def _rmap_carbon_change_1420(p2014: Path, p2020: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster_diff(p2014, p2020, dzg, out,
+                      "Carbon Stock Change 2014 → 2020 (tC/ha)", "tC/ha change", "RdYlGn")
+
+
+def _rmap_carbon_change_2024(p2020: Path, p2024: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster_diff(p2020, p2024, dzg, out,
+                      "Carbon Stock Change 2020 → 2024 (tC/ha)", "tC/ha change", "RdYlGn")
+
+
+def _rmap_litter(litter_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(litter_path, dzg, out, "Litter Carbon Pool (tC/ha)", "YlOrBr", "Litter C (tC/ha)")
+
+
+def _rmap_deadwood(dwood_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(dwood_path, dzg, out, "Deadwood (CWD) Carbon Pool (tC/ha)", "Oranges", "CWD C (tC/ha)")
+
+
+def _rmap_carbon_p05(p05_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(p05_path, dzg, out, "Carbon Stock — 5th Percentile Uncertainty (P05, tC/ha)",
+                 "Blues", "P05 Carbon (tC/ha)")
+
+
+def _rmap_carbon_p95(p95_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    _show_raster(p95_path, dzg, out, "Carbon Stock — 95th Percentile Uncertainty (P95, tC/ha)",
+                 "Greens", "P95 Carbon (tC/ha)")
+
+
+def _rmap_soc_uncertainty_width(q05_path: Path, q95_path: Path,
+                                 dzg: gpd.GeoDataFrame, out: Path) -> None:
+    """SOC uncertainty width = Q95 − Q05 per pixel."""
+    def _read(p: Path):
+        with rio.open(p) as src:
+            d = src.read(1).astype(float)
+            nd = src.nodata
+            if nd is not None:
+                try:
+                    if not np.isnan(float(nd)):
+                        d[d == nd] = np.nan
+                except (ValueError, TypeError):
+                    pass
+            d[d <= -9990] = np.nan
+            b = src.bounds
+            return d, [b.left, b.right, b.bottom, b.top]
+
+    q05, extent = _read(q05_path)
+    q95, _ = _read(q95_path)
+    if q05.shape != q95.shape:
+        return
+    width = q95 - q05
+    width[~np.isfinite(width)] = np.nan
+    width[width < 0] = np.nan
+    finite = width[np.isfinite(width)]
+    if len(finite) == 0:
+        return
+    vmax = float(np.nanpercentile(finite, 98))
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    im = ax.imshow(width, extent=extent, cmap="YlOrRd", vmin=0, vmax=vmax,
+                   origin="upper", aspect="auto", interpolation="none")
+    dzg.plot(ax=ax, color="none", edgecolor="#555", linewidth=0.5)
+    fig.colorbar(im, ax=ax, fraction=0.025, pad=0.01, shrink=0.8).set_label("90% CI Width (tC/ha)", fontsize=9)
+    _bhutan_extent(ax, dzg)
+    ax.set_title("SOC Uncertainty Width (Q95 − Q05, tC/ha)", fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _rmap_npp_pvalue(npp_path: Path, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    """NPP Mann-Kendall p-value map (low = significant trend)."""
+    _show_raster(npp_path, dzg, out,
+                 "NPP Mann-Kendall Trend Significance (2014-2024)\np < 0.05 = significant greening/browning",
+                 "RdYlGn_r", "p-value", vmin=0.0, vmax=1.0)
+
+
+def _map_validation_residuals_spatial(val_pts: pd.DataFrame, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    """Scatter map of AGB validation residuals at NFI plot locations."""
+    vp = val_pts.copy()
+    vp["residual"] = vp["AGB"] - vp["AGB_predicted"]
+    fig, ax = plt.subplots(figsize=(12, 5))
+    dzg.plot(ax=ax, color="#f1f8e9", edgecolor="#888", linewidth=0.5)
+    absmax = float(vp["residual"].abs().quantile(0.95))
+    sc = ax.scatter(vp["longitude"], vp["latitude"],
+                    c=vp["residual"], cmap="RdYlGn",
+                    vmin=-absmax, vmax=absmax,
+                    s=60, zorder=5, edgecolors="#333", linewidths=0.4)
+    fig.colorbar(sc, ax=ax, fraction=0.025, pad=0.01, shrink=0.8).set_label("AGB Residual (Mg/ha)", fontsize=9)
+    _bhutan_extent(ax, dzg)
+    ax.set_title("Spatial Distribution of AGB Validation Residuals (NFI Plots)", fontsize=12, fontweight="bold")
+    n_pos = int((vp["residual"] > 0).sum())
+    n_neg = int((vp["residual"] < 0).sum())
+    ax.text(0.02, 0.07, f"Over-estimated: {n_pos} plots   Under-estimated: {n_neg} plots",
+            transform=ax.transAxes, fontsize=8,
+            bbox=dict(boxstyle="round", facecolor="white", alpha=0.8))
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _map_dzongkhag_seqrate(dzg_m: gpd.GeoDataFrame, dzg: gpd.GeoDataFrame, out: Path) -> None:
+    """Choropleth of net carbon sequestration rate by Dzongkhag (tC/ha/yr)."""
+    fig, ax = plt.subplots(figsize=(12, 5))
+    dzg_m.plot(column="Seq_rate_tC_ha_yr", ax=ax, cmap="YlGn", legend=False,
+               edgecolor="white", linewidth=0.6, missing_kwds={"color": "lightgrey"})
+    vmin_s = float(dzg_m["Seq_rate_tC_ha_yr"].min())
+    vmax_s = float(dzg_m["Seq_rate_tC_ha_yr"].max())
+    sm = ScalarMappable(cmap="YlGn", norm=Normalize(vmin=vmin_s, vmax=vmax_s))
+    sm.set_array([])
+    fig.colorbar(sm, ax=ax, fraction=0.025, pad=0.01).set_label("Seq. Rate (tC/ha/yr)", fontsize=9)
+    for _, row in dzg_m.iterrows():
+        c = row.geometry.centroid
+        val = row.get("Seq_rate_tC_ha_yr") if hasattr(row, "get") else None
+        if val is None:
+            val = getattr(row, "Seq_rate_tC_ha_yr", None)
+        if val is not None and pd.notna(val):
+            dz_name = (row.get("dzongkhag", "") if hasattr(row, "get")
+                       else getattr(row, "dzongkhag", ""))
+            ax.annotate(f"{str(dz_name)[:5]}\n{float(val):.2f}",
+                        xy=(c.x, c.y), ha="center", va="center", fontsize=5.0)
+    _bhutan_extent(ax, dzg)
+    ax.set_title("Net Carbon Sequestration Rate by Dzongkhag (tC/ha/yr, 2014–2024)",
+                 fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ADDITIONAL CHARTS
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _fig_validation_obs_pred_facet(val_pts: pd.DataFrame, out: Path) -> None:
+    """Faceted observed vs predicted AGB scatter by forest type."""
+    forest_types = sorted([ft for ft in val_pts["Forest_Type"].unique() if ft != "Non Forest"])
+    ncols = 4
+    nrows = (len(forest_types) + ncols - 1) // ncols
+    fig, axes = plt.subplots(nrows, ncols, figsize=(14, 3.5 * nrows))
+    axes_flat = np.array(axes).flatten()
+    max_val = max(val_pts["AGB"].max(), val_pts["AGB_predicted"].max()) * 1.05
+    for i, ft in enumerate(forest_types):
+        ax = axes_flat[i]
+        sub = val_pts[val_pts["Forest_Type"] == ft]
+        ax.scatter(sub["AGB"], sub["AGB_predicted"], s=30, alpha=0.7,
+                   color="#4caf50", edgecolors="#1b5e20", linewidths=0.4)
+        ax.plot([0, max_val], [0, max_val], "r--", linewidth=1, alpha=0.7)
+        ax.set_xlim(0, max_val); ax.set_ylim(0, max_val)
+        ax.set_title(ft[:25], fontsize=8, fontweight="bold")
+        ax.set_xlabel("Observed (Mg/ha)", fontsize=7)
+        ax.set_ylabel("Predicted (Mg/ha)", fontsize=7)
+        ax.tick_params(labelsize=7)
+        if len(sub) > 1:
+            corr = sub["AGB"].corr(sub["AGB_predicted"])
+            ax.text(0.97, 0.05, f"n={len(sub)}\nr={corr:.2f}",
+                    transform=ax.transAxes, ha="right", fontsize=7,
+                    bbox=dict(boxstyle="round", facecolor="white", alpha=0.7))
+    for j in range(len(forest_types), len(axes_flat)):
+        axes_flat[j].set_visible(False)
+    plt.suptitle("Observed vs Predicted AGB by Forest Type", fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_validation_mbe_elevation(val_e: pd.DataFrame, out: Path) -> None:
+    """MBE by elevation band for AGB and BGB."""
+    agb_e = val_e[val_e["Pool"] == "AGB"].copy()
+    bgb_e = val_e[val_e["Pool"] == "BGB"].copy()
+    x = np.arange(len(agb_e)); w = 0.35
+    fig, ax = plt.subplots(figsize=(10, 5))
+    bars1 = ax.bar(x - w / 2, agb_e["MBE"], width=w, color="#4caf50", label="AGB MBE", edgecolor="white")
+    bars2 = ax.bar(x + w / 2, bgb_e["MBE"].values, width=w, color="#2196f3", label="BGB MBE", edgecolor="white")
+    ax.axhline(0, color="black", linewidth=1)
+    ax.set_xticks(x); ax.set_xticklabels(agb_e["Elevation_Band"], fontsize=9)
+    ax.set_xlabel("Elevation Band", fontsize=10)
+    ax.set_ylabel("MBE (Mg/ha)", fontsize=10)
+    ax.set_title("Validation Mean Bias Error by Elevation Band\n(positive = over-estimate)", fontsize=11, fontweight="bold")
+    ax.legend(fontsize=9)
+    for bar in [*bars1, *bars2]:
+        h = bar.get_height()
+        ax.text(bar.get_x() + bar.get_width() / 2, h + (2 if h >= 0 else -6),
+                f"{h:+.0f}", ha="center", fontsize=7)
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_residuals_analysis(val_pts: pd.DataFrame, out: Path) -> None:
+    """Histogram and Q-Q plot of AGB validation residuals."""
+    from scipy import stats as sp_stats
+    residuals = val_pts["AGB"] - val_pts["AGB_predicted"]
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+    axes[0].hist(residuals, bins=20, color="#4caf50", edgecolor="white", alpha=0.8)
+    axes[0].axvline(0, color="red", linestyle="--", linewidth=1.5, label="Zero bias")
+    axes[0].axvline(residuals.mean(), color="navy", linestyle="-.", linewidth=1.5,
+                    label=f"Mean = {residuals.mean():.1f}")
+    axes[0].set_xlabel("AGB Residual (Mg/ha)", fontsize=10)
+    axes[0].set_ylabel("Count", fontsize=10)
+    axes[0].set_title("Distribution of AGB Residuals", fontsize=11, fontweight="bold")
+    axes[0].legend(fontsize=9)
+    axes[0].text(0.97, 0.97,
+                 f"Mean={residuals.mean():.1f}\nSD={residuals.std():.1f}",
+                 transform=axes[0].transAxes, ha="right", va="top", fontsize=8,
+                 bbox=dict(boxstyle="round", facecolor="lightyellow", alpha=0.8))
+    (theoretical, sample), (slope, intercept, _r) = sp_stats.probplot(residuals, dist="norm")
+    axes[1].scatter(theoretical, sample, s=25, alpha=0.7, color="#4caf50", zorder=5)
+    fit_x = np.array([theoretical.min(), theoretical.max()])
+    axes[1].plot(fit_x, slope * fit_x + intercept, "r--", linewidth=1.5)
+    axes[1].set_xlabel("Theoretical Quantiles", fontsize=10)
+    axes[1].set_ylabel("Sample Quantiles (Mg/ha)", fontsize=10)
+    axes[1].set_title("Normal Q-Q Plot of AGB Residuals", fontsize=11, fontweight="bold")
+    plt.suptitle("AGB Validation Residual Analysis (n=62 NFI plots)", fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_carbon_flux_waterfall(ncs: pd.DataFrame, out: Path) -> None:
+    """Waterfall chart of NFI-scaled carbon stock changes."""
+    years = ncs["Year"].tolist()
+    stocks = ncs["NFI_area_scaled_Carbon_MtC"].tolist()
+    fig, ax = plt.subplots(figsize=(11, 6))
+    ax.bar(0, stocks[0], color="#4caf50", edgecolor="white", linewidth=0.8)
+    for i in range(1, len(years)):
+        delta = stocks[i] - stocks[i - 1]
+        bottom = min(stocks[i - 1], stocks[i])
+        ax.bar(i, abs(delta), bottom=bottom,
+               color="#ef5350" if delta < 0 else "#1b5e20", edgecolor="white")
+        ax.plot([i - 0.4, i + 0.4], [stocks[i], stocks[i]], "k--", linewidth=0.8, alpha=0.6)
+    for i, (yr, val) in enumerate(zip(years, stocks)):
+        ax.text(i, val + 3, f"{val:.0f} MtC", ha="center", fontsize=9, fontweight="bold")
+    for i in range(1, len(years)):
+        delta = stocks[i] - stocks[i - 1]
+        pct = delta / stocks[i - 1] * 100
+        mid = (stocks[i - 1] + stocks[i]) / 2
+        ax.text(i, mid, f"Δ {delta:+.0f}\n({pct:+.1f}%)", ha="center", va="center",
+                fontsize=8, fontweight="bold",
+                color="white" if abs(delta) > 10 else "black")
+    ax.set_xticks(range(len(years))); ax.set_xticklabels([str(y) for y in years], fontsize=10)
+    ax.set_ylabel("Carbon Stock (MtC)", fontsize=10)
+    ax.set_title("Forest Carbon Stock Waterfall — NFI-Scaled Estimates", fontsize=12, fontweight="bold")
+    ax.set_ylim(0, max(stocks) * 1.25)
+    ax.legend(handles=[mpatches.Patch(color="#1b5e20", label="Carbon Gain"),
+                       mpatches.Patch(color="#ef5350", label="Carbon Loss")], fontsize=9)
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_carbon_change_elevation_twoperiod(elev: pd.DataFrame, out: Path) -> None:
+    """Carbon change by elevation band for two periods (2014→2020 and 2020→2024)."""
+    band_order = ["0-1000m", "1000-2000m", "2000-3000m", "3000-4000m", ">4000m"]
+    bands = [b for b in band_order if b in elev["Elevation_Band"].values]
+    changes_1, changes_2 = [], []
+    for b in bands:
+        sub = elev[elev["Elevation_Band"] == b].sort_values("Year")
+        y14 = sub[sub["Year"] == 2014]["Total_Carbon_Stock_MtC"].values[0]
+        y20 = sub[sub["Year"] == 2020]["Total_Carbon_Stock_MtC"].values[0]
+        y24 = sub[sub["Year"] == 2024]["Total_Carbon_Stock_MtC"].values[0]
+        changes_1.append(y20 - y14); changes_2.append(y24 - y20)
+    x = np.arange(len(bands)); w = 0.38
+    fig, ax = plt.subplots(figsize=(10, 5))
+    bars1 = ax.bar(x - w / 2, changes_1, width=w,
+                   color=["#ef5350" if c < 0 else "#43a047" for c in changes_1],
+                   edgecolor="white", label="2014→2020")
+    bars2 = ax.bar(x + w / 2, changes_2, width=w,
+                   color=["#ef9a9a" if c < 0 else "#a5d6a7" for c in changes_2],
+                   edgecolor="white", label="2020→2024")
+    ax.axhline(0, color="black", linewidth=0.8)
+    ax.set_xticks(x); ax.set_xticklabels(bands, fontsize=9)
+    ax.set_xlabel("Elevation Band", fontsize=10)
+    ax.set_ylabel("Carbon Stock Change (MtC)", fontsize=10)
+    ax.set_title("Carbon Stock Change by Elevation Band — Two Time Periods", fontsize=12, fontweight="bold")
+    ax.legend(fontsize=9)
+    for bar, val in zip([*bars1, *bars2], [*changes_1, *changes_2]):
+        ax.text(bar.get_x() + bar.get_width() / 2, val + (0.5 if val >= 0 else -2),
+                f"{val:+.1f}", ha="center", fontsize=7, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_annual_carbon_balance(ncs: pd.DataFrame, out: Path) -> None:
+    """Annual net carbon balance rate from national carbon stock changes."""
+    years = ncs["Year"].tolist()
+    stocks = ncs["NFI_area_scaled_Carbon_MtC"].tolist()
+    nfi_area = 2.677
+    periods, rates_ha, rates_co2 = [], [], []
+    for i in range(1, len(years)):
+        dy = years[i] - years[i - 1]
+        delta = stocks[i] - stocks[i - 1]
+        rates_ha.append((delta / dy) / nfi_area)
+        rates_co2.append(delta / dy * 3.67)
+        periods.append(f"{years[i-1]}–{years[i]}")
+    x = np.arange(len(periods))
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    axes[0].bar(x, rates_ha, color=["#43a047" if r > 0 else "#ef5350" for r in rates_ha], edgecolor="white")
+    axes[0].axhline(0, color="black", linewidth=0.8)
+    axes[0].set_xticks(x); axes[0].set_xticklabels(periods, fontsize=9)
+    axes[0].set_ylabel("Net Sequestration (tC/ha/yr)", fontsize=10)
+    axes[0].set_title("Annual Carbon Balance per Hectare", fontsize=11, fontweight="bold")
+    for i, r in enumerate(rates_ha):
+        axes[0].text(i, r + (0.05 if r > 0 else -0.2), f"{r:+.2f}", ha="center", fontsize=10, fontweight="bold")
+    axes[1].bar(x, rates_co2, color=["#43a047" if r > 0 else "#ef5350" for r in rates_co2], edgecolor="white")
+    axes[1].axhline(0, color="black", linewidth=0.8)
+    axes[1].set_xticks(x); axes[1].set_xticklabels(periods, fontsize=9)
+    axes[1].set_ylabel("Net CO\u2082 Flux (MtCO\u2082/yr)", fontsize=10)
+    axes[1].set_title("Annual CO\u2082 Equivalent Flux", fontsize=11, fontweight="bold")
+    for i, r in enumerate(rates_co2):
+        axes[1].text(i, r + (0.5 if r > 0 else -2), f"{r:+.1f}", ha="center", fontsize=10, fontweight="bold")
+    plt.suptitle("Bhutan Forest Annual Carbon Balance (NFI-Scaled)", fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_agb_by_forest_type(val_pts: pd.DataFrame, out: Path) -> None:
+    """Box plot of observed AGB by forest type from NFI field plots."""
+    fts = [ft for ft in val_pts["Forest_Type"].unique() if ft != "Non Forest"]
+    data_by_ft = {ft: val_pts[val_pts["Forest_Type"] == ft]["AGB"].values
+                  for ft in fts if len(val_pts[val_pts["Forest_Type"] == ft]) > 0}
+    sorted_ft = sorted(data_by_ft, key=lambda k: np.median(data_by_ft[k]), reverse=True)
+    fig, ax = plt.subplots(figsize=(12, 6))
+    bp = ax.boxplot([data_by_ft[ft] for ft in sorted_ft], vert=True, patch_artist=True,
+                    medianprops=dict(color="red", linewidth=2))
+    for patch, color in zip(bp["boxes"], plt.cm.YlGn(np.linspace(0.3, 0.9, len(sorted_ft)))):
+        patch.set_facecolor(color)
+    ax.set_xticks(range(1, len(sorted_ft) + 1))
+    ax.set_xticklabels(sorted_ft, rotation=30, ha="right", fontsize=8)
+    ax.set_ylabel("AGB (Mg/ha)", fontsize=10)
+    ax.set_title("AGB Distribution by Forest Type — NFI Field Plots", fontsize=11, fontweight="bold")
+    for i, ft in enumerate(sorted_ft):
+        ax.text(i + 1, max(data_by_ft[ft]) + 5, f"n={len(data_by_ft[ft])}", ha="center", fontsize=7)
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_gcm_spread(proj: pd.DataFrame, out: Path) -> None:
+    """GCM spread (mean ± 1 SD) by SSP across projection periods."""
+    ssps = ["ssp126", "ssp245", "ssp370", "ssp585"]
+    periods = ["2021-2050", "2051-2080", "2071-2100"]
+    fig, axes = plt.subplots(1, len(periods), figsize=(14, 5), sharey=True)
+    x = np.arange(len(ssps))
+    for j, period in enumerate(periods):
+        ax = axes[j]
+        sub = proj[proj["period"] == period]
+        means = [sub[sub["ssp"] == s]["mean_agb_Mgha"].values[0]
+                 if len(sub[sub["ssp"] == s]) else np.nan for s in ssps]
+        sds   = [sub[sub["ssp"] == s]["sd_agb_Mgha"].values[0]
+                 if len(sub[sub["ssp"] == s]) else np.nan for s in ssps]
+        bars = ax.bar(x, means, width=0.6, color=[SSP_COLORS[s] for s in ssps],
+                      edgecolor="white", alpha=0.85)
+        ax.errorbar(x, means, yerr=sds, fmt="none", color="black", capsize=5, linewidth=1.5)
+        ax.axhline(60.3, color="grey", linestyle=":", alpha=0.7)
+        ax.set_xticks(x)
+        ax.set_xticklabels([SSP_LABELS[s] for s in ssps], rotation=20, ha="right", fontsize=8)
+        ax.set_title(period, fontsize=10, fontweight="bold")
+        if j == 0:
+            ax.set_ylabel("Mean AGB (Mg/ha)", fontsize=9)
+        for bar, m_v, sd_v in zip(bars, means, sds):
+            if not np.isnan(m_v):
+                ax.text(bar.get_x() + bar.get_width() / 2, m_v + sd_v + 0.5,
+                        f"{m_v:.1f}±{sd_v:.1f}", ha="center", fontsize=6.5)
+    plt.suptitle("GCM Uncertainty Spread in AGB Projections (mean \u00b1 1 SD, 10 GCMs)",
+                 fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_agb_change_novel_scatter(proj: pd.DataFrame, out: Path) -> None:
+    """Scatter: mean AGB change vs % novel climate, by SSP and period."""
+    fig, ax = plt.subplots(figsize=(9, 6))
+    for ssp in ["ssp126", "ssp245", "ssp370", "ssp585"]:
+        sub = proj[proj["ssp"] == ssp].sort_values("horizon_year")
+        ax.scatter(sub["pct_novel_climate"], sub["mean_agb_change_Mgha"],
+                   c=SSP_COLORS[ssp], s=90, label=SSP_LABELS[ssp],
+                   zorder=5, edgecolors="white", linewidths=0.5)
+        for _, row in sub.iterrows():
+            ax.annotate(row["period"],
+                        (row["pct_novel_climate"], row["mean_agb_change_Mgha"]),
+                        textcoords="offset points", xytext=(4, 3),
+                        fontsize=6, color=SSP_COLORS[ssp])
+    ax.axhline(0, color="black", linewidth=0.8, linestyle="--", alpha=0.5)
+    ax.axvline(10, color="grey", linewidth=0.8, linestyle=":", alpha=0.5)
+    ax.set_xlabel("Novel Climate Fraction (%)", fontsize=10)
+    ax.set_ylabel("Mean AGB Change from 2020 Baseline (Mg/ha)", fontsize=10)
+    ax.set_title("AGB Change vs Novel Climate Fraction\n(Each point = SSP \u00d7 Time Period)",
+                 fontsize=11, fontweight="bold")
+    ax.legend(fontsize=9)
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_alpha_ci(alpha_df: pd.DataFrame, out: Path) -> None:
+    """Bias correction alpha coefficient with 95% confidence interval."""
+    row = alpha_df.iloc[0]
+    alpha = float(row["alpha"])
+    ci_lo = float(row["alpha_ci_low_95"])
+    ci_hi = float(row["alpha_ci_high_95"])
+    fig, ax = plt.subplots(figsize=(8, 4))
+    ax.barh(["Ensemble \u03b1"], [alpha],
+            xerr=[[alpha - ci_lo], [ci_hi - alpha]],
+            color="#4caf50", edgecolor="white", height=0.4, capsize=10,
+            error_kw=dict(elinewidth=2, capthick=2, ecolor="black"))
+    ax.axvline(0, color="red", linestyle="--", linewidth=1.5, label="No bias (\u03b1 = 0)")
+    ax.set_xlabel("Alpha Coefficient (pixel-level bias correction)", fontsize=10)
+    ax.set_title("AGB Ensemble Bias Correction Coefficient\n(95% Confidence Interval from 157k calibration pixels)",
+                 fontsize=11, fontweight="bold")
+    ax.text(0.97, 0.85,
+            f"\u03b1 = {alpha:.3f}\n95% CI: [{ci_lo:.3f}, {ci_hi:.3f}]\nRMSE = {float(row['rmse']):.3f}",
+            transform=ax.transAxes, ha="right", va="top", fontsize=9,
+            bbox=dict(boxstyle="round", facecolor="lightyellow", alpha=0.8))
+    ax.legend(fontsize=9)
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _fig_carbon_density_distribution(dz_df: pd.DataFrame, out: Path) -> None:
+    """Histogram and scatter of carbon density across Dzongkhags."""
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    axes[0].hist(dz_df["C_density_2020_tC_ha"], bins=10, color="#4caf50", edgecolor="white", alpha=0.8)
+    axes[0].axvline(dz_df["C_density_2020_tC_ha"].mean(), color="red", linestyle="--",
+                    label=f"Mean = {dz_df['C_density_2020_tC_ha'].mean():.0f} tC/ha")
+    axes[0].axvline(dz_df["C_density_2020_tC_ha"].median(), color="navy", linestyle="-.",
+                    label=f"Median = {dz_df['C_density_2020_tC_ha'].median():.0f} tC/ha")
+    axes[0].set_xlabel("Carbon Density (tC/ha)", fontsize=10)
+    axes[0].set_ylabel("Number of Dzongkhags", fontsize=10)
+    axes[0].set_title("Distribution of Carbon Density\nAcross 20 Dzongkhags (2020)", fontsize=11, fontweight="bold")
+    axes[0].legend(fontsize=9)
+    sc = axes[1].scatter(dz_df["Area_Mha"] * 100, dz_df["Carbon_2020_MtC"],
+                          c=dz_df["C_density_2020_tC_ha"], cmap="YlGn",
+                          s=80, edgecolors="#333", linewidths=0.5, zorder=5)
+    fig.colorbar(sc, ax=axes[1], fraction=0.04).set_label("C Density (tC/ha)", fontsize=8)
+    for _, row in dz_df.iterrows():
+        axes[1].annotate(row["Dzongkhag"][:5],
+                         (row["Area_Mha"] * 100, row["Carbon_2020_MtC"]),
+                         textcoords="offset points", xytext=(3, 2), fontsize=6)
+    axes[1].set_xlabel("Dzongkhag Forest Area (kha)", fontsize=10)
+    axes[1].set_ylabel("Carbon Stock 2020 (MtC)", fontsize=10)
+    axes[1].set_title("Dzongkhag Forest Area vs Carbon Stock\n(colour = carbon density 2020)",
+                      fontsize=11, fontweight="bold")
+    plt.suptitle("Carbon Density Distribution Across Dzongkhags", fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # STAGE ENTRY POINT
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -642,9 +1224,12 @@ def run(config: AppConfig, context: RunContext, state: dict) -> None:  # noqa: A
     dz_df   = _load("dzongkhag_carbon_analysis.csv")
     pa_df   = _load("protected_area_carbon_analysis.csv")
     zone_df = _load("pa_vs_nonpa_carbon_summary.csv")
+    alpha_df = _load("alpha_coefficient.csv")
+    val_pts  = _load("validation_points_with_predictions.csv")
 
-    # ── charts ───────────────────────────────────────────────────────────────
+    # ── charts (original + new) ───────────────────────────────────────────────
     charts = [
+        # ── original charts ──────────────────────────────────────────────────
         ("Climate_SSP_Trajectories.png",      proj is not None,
          lambda: _fig_climate_ssp(proj, f / "Climate_SSP_Trajectories.png"),
          "CMIP6 SSP AGB trajectories with novel-climate fraction"),
@@ -690,6 +1275,40 @@ def run(config: AppConfig, context: RunContext, state: dict) -> None:  # noqa: A
         ("PA_vs_NonPA_Carbon_Comparison.png",  zone_df is not None,
          lambda: _fig_pa_comparison(zone_df, f / "PA_vs_NonPA_Carbon_Comparison.png"),
          "Protected vs non-protected area carbon comparison"),
+        # ── new charts ───────────────────────────────────────────────────────
+        ("Validation_ObsPred_by_ForestType.png", val_pts is not None,
+         lambda: _fig_validation_obs_pred_facet(val_pts, f / "Validation_ObsPred_by_ForestType.png"),
+         "Faceted observed vs predicted AGB scatter by forest type"),
+        ("Validation_MBE_by_Elevation.png",    val_e is not None,
+         lambda: _fig_validation_mbe_elevation(val_e, f / "Validation_MBE_by_Elevation.png"),
+         "Mean bias error by elevation band — AGB and BGB"),
+        ("Validation_Residuals_Analysis.png",  val_pts is not None,
+         lambda: _fig_residuals_analysis(val_pts, f / "Validation_Residuals_Analysis.png"),
+         "AGB residual histogram and normal Q-Q plot"),
+        ("Carbon_Flux_Waterfall.png",          ncs is not None,
+         lambda: _fig_carbon_flux_waterfall(ncs, f / "Carbon_Flux_Waterfall.png"),
+         "Waterfall chart of NFI-scaled carbon stock changes"),
+        ("Carbon_Change_by_Elevation_TwoPeriod.png", elev is not None,
+         lambda: _fig_carbon_change_elevation_twoperiod(elev, f / "Carbon_Change_by_Elevation_TwoPeriod.png"),
+         "Carbon change by elevation band for two time periods"),
+        ("Annual_Carbon_Balance.png",          ncs is not None,
+         lambda: _fig_annual_carbon_balance(ncs, f / "Annual_Carbon_Balance.png"),
+         "Annual net carbon balance rate (tC/ha/yr and MtCO2/yr)"),
+        ("AGB_Distribution_by_Forest_Type.png", val_pts is not None,
+         lambda: _fig_agb_by_forest_type(val_pts, f / "AGB_Distribution_by_Forest_Type.png"),
+         "Box plot of observed AGB by forest type from NFI plots"),
+        ("GCM_Spread_by_SSP.png",             proj is not None,
+         lambda: _fig_gcm_spread(proj, f / "GCM_Spread_by_SSP.png"),
+         "GCM spread (mean ± 1 SD) by SSP across projection periods"),
+        ("AGB_Change_vs_Novel_Climate.png",    proj is not None,
+         lambda: _fig_agb_change_novel_scatter(proj, f / "AGB_Change_vs_Novel_Climate.png"),
+         "Scatter: AGB change vs novel climate fraction by SSP and period"),
+        ("Alpha_Coefficient_CI.png",           alpha_df is not None,
+         lambda: _fig_alpha_ci(alpha_df, f / "Alpha_Coefficient_CI.png"),
+         "AGB ensemble bias correction alpha coefficient with 95% CI"),
+        ("Carbon_Density_Distribution_Dzongkhags.png", dz_df is not None,
+         lambda: _fig_carbon_density_distribution(dz_df, f / "Carbon_Density_Distribution_Dzongkhags.png"),
+         "Histogram and scatter of carbon density across 20 Dzongkhags"),
     ]
 
     for fname, condition, fn, desc in charts:
@@ -703,55 +1322,170 @@ def run(config: AppConfig, context: RunContext, state: dict) -> None:  # noqa: A
         else:
             LOGGER.warning("figures: skipping %s (required table missing)", fname)
 
-    # ── spatial maps ─────────────────────────────────────────────────────────
+    # ── shapefile-based spatial maps ──────────────────────────────────────────
     dzg, pa_shp = _load_spatial(config)
     if dzg is None or pa_shp is None:
-        LOGGER.warning("figures: shapefiles not found — skipping spatial maps")
+        LOGGER.warning("figures: shapefiles not found — skipping shapefile maps")
+    else:
+        is_bc = pa_shp["PA_name"].str.startswith("BC", na=False)
+        parks = pa_shp[~is_bc].copy()
+        bcs   = pa_shp[is_bc].copy()
+        bcs["join_name"]   = bcs["PA_name"].str.replace(r"BC\s*(\d+)", r"Biological Corridor \1", regex=True)
+        parks["join_name"] = parks["PA_name"].map(
+            pa_df.set_index("PA_code")["PA_name"].to_dict() if pa_df is not None else {}
+        )
+        pa_all = pd.concat([parks, bcs], ignore_index=True)
+        pa_m   = (pa_all.merge(pa_df, left_on="join_name", right_on="PA_name", how="left")
+                  if pa_df is not None else pa_all)
+        dzg_m  = (dzg.merge(dz_df, left_on="dzongkhag", right_on="Dzongkhag", how="left")
+                  if dz_df is not None else dzg)
+
+        spatial_maps = [
+            ("Dzongkhag_Carbon_Stock_Map.png",
+             dz_df is not None,
+             lambda: _map_dzongkhag_stock(dzg_m, dzg, m / "Dzongkhag_Carbon_Stock_Map.png"),
+             "Choropleth: carbon stock by Dzongkhag 2020"),
+            ("Dzongkhag_Carbon_Density_Map.png",
+             dz_df is not None,
+             lambda: _map_dzongkhag_density(dzg_m, dzg, m / "Dzongkhag_Carbon_Density_Map.png"),
+             "Choropleth: carbon density (tC/ha) by Dzongkhag"),
+            ("Dzongkhag_Carbon_Change_Map.png",
+             dz_df is not None,
+             lambda: _map_dzongkhag_change(dzg_m, dzg, m / "Dzongkhag_Carbon_Change_Map.png"),
+             "Choropleth: carbon change 2014-2024 by Dzongkhag"),
+            ("Protected_Areas_Carbon_Density_Map.png",
+             pa_df is not None,
+             lambda: _map_pa_density(pa_m, dzg, m / "Protected_Areas_Carbon_Density_Map.png"),
+             "Protected area carbon density map"),
+            ("PA_vs_NonPA_Spatial_Map.png",
+             zone_df is not None and pa_df is not None,
+             lambda: _map_pa_vs_nonpa(pa_shp, pa_m, dzg, dzg_m, zone_df, m / "PA_vs_NonPA_Spatial_Map.png"),
+             "Spatial PA vs non-PA carbon overview"),
+            # new shapefile-based maps
+            ("Validation_Residuals_Map.png",
+             val_pts is not None,
+             lambda: _map_validation_residuals_spatial(val_pts, dzg, m / "Validation_Residuals_Map.png"),
+             "Scatter map of AGB validation residuals at NFI plot locations"),
+            ("Dzongkhag_Sequestration_Rate_Map.png",
+             dz_df is not None and "Seq_rate_tC_ha_yr" in (dz_df.columns if dz_df is not None else []),
+             lambda: _map_dzongkhag_seqrate(dzg_m, dzg, m / "Dzongkhag_Sequestration_Rate_Map.png"),
+             "Choropleth: net carbon sequestration rate by Dzongkhag (tC/ha/yr)"),
+        ]
+
+        for fname, condition, fn, desc in spatial_maps:
+            if condition:
+                try:
+                    fn()
+                    _reg(context, m / fname, fname.replace(".png", ""), desc, ftype="figure")
+                    LOGGER.info("figures: saved map %s", fname)
+                except Exception as exc:
+                    LOGGER.warning("figures: failed to generate map %s — %s", fname, exc)
+            else:
+                LOGGER.warning("figures: skipping map %s (required data missing)", fname)
+
+    # ── raster maps (rasterio-based) ──────────────────────────────────────────
+    if dzg is None:
+        LOGGER.warning("figures: dzg shapefile not found — skipping raster maps")
+        LOGGER.info("figures stage complete")
         return
 
-    is_bc = pa_shp["PA_name"].str.startswith("BC", na=False)
-    parks = pa_shp[~is_bc].copy()
-    bcs   = pa_shp[is_bc].copy()
-    bcs["join_name"]   = bcs["PA_name"].str.replace(r"BC\s*(\d+)", r"Biological Corridor \1", regex=True)
-    parks["join_name"] = parks["PA_name"].map(
-        pa_df.set_index("PA_code")["PA_name"].to_dict() if pa_df is not None else {}
-    )
-    pa_all = pd.concat([parks, bcs], ignore_index=True)
-    pa_m   = pa_all.merge(pa_df, left_on="join_name", right_on="PA_name", how="left") if pa_df is not None else pa_all
-    dzg_m  = dzg.merge(dz_df, left_on="dzongkhag", right_on="Dzongkhag", how="left") if dz_df is not None else dzg
+    def _rp(*names: str) -> Path:
+        """Locate a raster in context.rasters_dir or fallback output paths."""
+        for name in names:
+            p = context.rasters_dir / name
+            if p.exists():
+                return p
+        # fallback: look in canonical outputs/rasters/
+        for name in names:
+            p = config.repo_root / "outputs" / "rasters" / name
+            if p.exists():
+                return p
+        return context.rasters_dir / names[0]  # return anyway; caller checks .exists()
 
-    spatial_maps = [
-        ("Dzongkhag_Carbon_Stock_Map.png",
-         dz_df is not None,
-         lambda: _map_dzongkhag_stock(dzg_m, dzg, m / "Dzongkhag_Carbon_Stock_Map.png"),
-         "Choropleth: carbon stock by Dzongkhag 2020"),
-        ("Dzongkhag_Carbon_Density_Map.png",
-         dz_df is not None,
-         lambda: _map_dzongkhag_density(dzg_m, dzg, m / "Dzongkhag_Carbon_Density_Map.png"),
-         "Choropleth: carbon density (tC/ha) by Dzongkhag"),
-        ("Dzongkhag_Carbon_Change_Map.png",
-         dz_df is not None,
-         lambda: _map_dzongkhag_change(dzg_m, dzg, m / "Dzongkhag_Carbon_Change_Map.png"),
-         "Choropleth: carbon change 2014-2024 by Dzongkhag"),
-        ("Protected_Areas_Carbon_Density_Map.png",
-         pa_df is not None,
-         lambda: _map_pa_density(pa_m, dzg, m / "Protected_Areas_Carbon_Density_Map.png"),
-         "Protected area carbon density map"),
-        ("PA_vs_NonPA_Spatial_Map.png",
-         zone_df is not None and pa_df is not None,
-         lambda: _map_pa_vs_nonpa(pa_shp, pa_m, dzg, dzg_m, zone_df, m / "PA_vs_NonPA_Spatial_Map.png"),
-         "Spatial PA vs non-PA carbon overview"),
+    agb_2014_tif = config.repo_root / config.rasters.agb_2014
+    agb_2020_tif = config.repo_root / config.rasters.agb_2020
+    bgb_2014_tif = config.repo_root / config.rasters.bgb_2014
+    bgb_2020_tif = config.repo_root / config.rasters.bgb_2020
+    carbon_2014  = _rp("final_carbon_products/Carbon_CO2_2014.tif")
+    carbon_2020  = _rp("final_carbon_products/Carbon_CO2_2020.tif")
+    carbon_2024  = _rp("final_carbon_products/Carbon_CO2_2024.tif")
+    litter_tif   = _rp("Litter_Carbon_tCha.tif")
+    dwood_tif    = _rp("DeadWood_Carbon_tCha.tif")
+    p05_tif      = _rp("Carbon_Total_P05_500m.tif")
+    p95_tif      = _rp("Carbon_Total_P95_500m.tif")
+    soc_q05_tif  = _rp("SOC_uncertainty_Q05_500m.tif")
+    soc_q95_tif  = _rp("SOC_uncertainty_Q95_500m.tif")
+    npp_pval_tif = _rp("final_carbon_products/NPP_Mann_Kendall_P_Value_2014-2024.tif",
+                        "NPP_trends/NPP_Mann_Kendall_P_Value_2014-2024.tif")
+
+    raster_maps = [
+        ("AGB_2014_Map.png",
+         agb_2014_tif.exists(),
+         lambda: _rmap_agb_2014(agb_2014_tif, dzg, m / "AGB_2014_Map.png"),
+         "Above-ground biomass 2014 raster map (Mg/ha)"),
+        ("AGB_2020_Map.png",
+         agb_2020_tif.exists(),
+         lambda: _rmap_agb_2020(agb_2020_tif, dzg, m / "AGB_2020_Map.png"),
+         "Above-ground biomass 2020 raster map (Mg/ha)"),
+        ("BGB_2014_Map.png",
+         bgb_2014_tif.exists(),
+         lambda: _rmap_bgb_2014(bgb_2014_tif, dzg, m / "BGB_2014_Map.png"),
+         "Below-ground biomass carbon 2014 raster map (tC/ha)"),
+        ("BGB_2020_Map.png",
+         bgb_2020_tif.exists(),
+         lambda: _rmap_bgb_2020(bgb_2020_tif, dzg, m / "BGB_2020_Map.png"),
+         "Below-ground biomass carbon 2020 raster map (tC/ha)"),
+        ("Carbon_Stock_2014_Map.png",
+         carbon_2014.exists(),
+         lambda: _rmap_carbon_stock_2014(carbon_2014, dzg, m / "Carbon_Stock_2014_Map.png"),
+         "Total forest carbon stock 2014 raster map (tC/ha)"),
+        ("Carbon_Stock_2020_Map.png",
+         carbon_2020.exists(),
+         lambda: _rmap_carbon_stock_2020(carbon_2020, dzg, m / "Carbon_Stock_2020_Map.png"),
+         "Total forest carbon stock 2020 raster map (tC/ha)"),
+        ("Carbon_Change_2014_2020_Map.png",
+         carbon_2014.exists() and carbon_2020.exists(),
+         lambda: _rmap_carbon_change_1420(carbon_2014, carbon_2020, dzg, m / "Carbon_Change_2014_2020_Map.png"),
+         "Carbon stock change 2014→2020 raster map (tC/ha, diverging)"),
+        ("Carbon_Change_2020_2024_Map.png",
+         carbon_2020.exists() and carbon_2024.exists(),
+         lambda: _rmap_carbon_change_2024(carbon_2020, carbon_2024, dzg, m / "Carbon_Change_2020_2024_Map.png"),
+         "Carbon stock change 2020→2024 raster map (tC/ha, diverging)"),
+        ("Litter_Carbon_Map.png",
+         litter_tif.exists(),
+         lambda: _rmap_litter(litter_tif, dzg, m / "Litter_Carbon_Map.png"),
+         "Litter carbon pool raster map (tC/ha)"),
+        ("DeadWood_Carbon_Map.png",
+         dwood_tif.exists(),
+         lambda: _rmap_deadwood(dwood_tif, dzg, m / "DeadWood_Carbon_Map.png"),
+         "Deadwood (CWD) carbon pool raster map (tC/ha)"),
+        ("Carbon_Uncertainty_P05_Map.png",
+         p05_tif.exists(),
+         lambda: _rmap_carbon_p05(p05_tif, dzg, m / "Carbon_Uncertainty_P05_Map.png"),
+         "Carbon stock 5th percentile (P05) uncertainty map (tC/ha)"),
+        ("Carbon_Uncertainty_P95_Map.png",
+         p95_tif.exists(),
+         lambda: _rmap_carbon_p95(p95_tif, dzg, m / "Carbon_Uncertainty_P95_Map.png"),
+         "Carbon stock 95th percentile (P95) uncertainty map (tC/ha)"),
+        ("SOC_Uncertainty_Width_Map.png",
+         soc_q05_tif.exists() and soc_q95_tif.exists(),
+         lambda: _rmap_soc_uncertainty_width(soc_q05_tif, soc_q95_tif, dzg, m / "SOC_Uncertainty_Width_Map.png"),
+         "SOC uncertainty width (Q95 − Q05) raster map (tC/ha)"),
+        ("NPP_MannKendall_Pvalue_Map.png",
+         npp_pval_tif.exists(),
+         lambda: _rmap_npp_pvalue(npp_pval_tif, dzg, m / "NPP_MannKendall_Pvalue_Map.png"),
+         "NPP Mann-Kendall trend significance (p-value) map 2014-2024"),
     ]
 
-    for fname, condition, fn, desc in spatial_maps:
+    for fname, condition, fn, desc in raster_maps:
         if condition:
             try:
                 fn()
                 _reg(context, m / fname, fname.replace(".png", ""), desc, ftype="figure")
-                LOGGER.info("figures: saved map %s", fname)
+                LOGGER.info("figures: saved raster map %s", fname)
             except Exception as exc:
-                LOGGER.warning("figures: failed to generate map %s — %s", fname, exc)
+                LOGGER.warning("figures: failed to generate raster map %s — %s", fname, exc)
         else:
-            LOGGER.warning("figures: skipping map %s (required table missing)", fname)
+            LOGGER.warning("figures: skipping raster map %s (source raster not found)", fname)
 
     LOGGER.info("figures stage complete")
