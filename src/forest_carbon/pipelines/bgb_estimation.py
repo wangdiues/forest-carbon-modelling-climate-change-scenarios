@@ -29,6 +29,7 @@ Outputs
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 import geopandas as gpd
@@ -133,6 +134,19 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         agb_2024.profile,
         band_names=["BGB_2024_t_ha"],
     )
+    # Publish BGB rasters to canonical config paths so that checks.py and
+    # standalone downstream stages (carbon_stock) can find them when
+    # version_outputs is enabled.
+    for _versioned, _config_key in (
+        (bgb_2014_path, config.rasters.bgb_2014),
+        (bgb_2020_path, config.rasters.bgb_2020),
+        (bgb_2024_path, config.rasters.bgb_2024),
+    ):
+        _canon = config.resolve_path(_config_key)
+        if _canon != _versioned:
+            _canon.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(_versioned, _canon)
+
     map_path = save_raster_map(
         bgb_2024,
         agb_2024.profile,

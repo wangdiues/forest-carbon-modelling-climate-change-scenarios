@@ -59,9 +59,9 @@ def _forest_mask_from_shapefile(config: AppConfig, reference) -> np.ndarray:
     """Return boolean array (H, W) marking forested pixels."""
     gdf = gpd.read_file(config.resolve_path(config.vectors.forest_type))
     col = config.vectors.forest_mask_column
-    non_forest = {"Non Forest", "non forest", "Non-Forest"}
     if col in gdf.columns:
-        forest_gdf = gdf[~gdf[col].isin(non_forest)].copy()
+        forest_values = set(config.vectors.forest_mask_values)
+        forest_gdf = gdf[gdf[col].isin(forest_values)].copy()
     else:
         forest_gdf = gdf.copy()
     forest_gdf = forest_gdf.to_crs(reference.crs)
@@ -134,7 +134,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     fire_path = config.resolve_path(config.soil.disturbance_fire)
     combustion_fraction = config.soil.combustion_fraction
     if fire_path.exists():
-        fire_r = align_raster_to_reference(fire_path, agb_ref)
+        fire_r = align_raster_to_reference(fire_path, agb_ref, resampling="nearest")
         fire_count = fire_r.data[0]
         fire_count = np.where(np.isfinite(fire_count), fire_count, 0.0)
     else:

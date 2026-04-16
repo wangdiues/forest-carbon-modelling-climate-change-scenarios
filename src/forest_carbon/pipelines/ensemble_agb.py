@@ -44,6 +44,7 @@ Outputs
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -283,6 +284,12 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         esa_agb.profile,
         band_names=["AGB_Ensemble_100m_t_ha"],
     )
+    # Publish ensemble raster to canonical config path for version_outputs runs.
+    _canon_ens = config.resolve_path(config.rasters.agb_ensemble_100m)
+    if _canon_ens != raster_path:
+        _canon_ens.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(raster_path, _canon_ens)
+
     weight_table = context.tables_dir / "ensemble_weights.csv"
     pd.DataFrame(
         [

@@ -391,6 +391,13 @@ def sample_rasters(raster_paths: dict[str, Path], points: gpd.GeoDataFrame) -> p
         with rasterio.open(raster_path) as dataset:
             reprojected = points.to_crs(dataset.crs)
             coordinates = [(geom.x, geom.y) for geom in reprojected.geometry]
-            values = [value[0] if len(value) else np.nan for value in dataset.sample(coordinates)]
+            nd = dataset.nodata
+            values = []
+            for v in dataset.sample(coordinates):
+                if not len(v):
+                    values.append(np.nan)
+                    continue
+                raw = float(v[0])
+                values.append(np.nan if (nd is not None and raw == float(nd)) else raw)
             samples[column_name] = pd.Series(values, index=points.index, dtype="float32")
     return pd.DataFrame(samples)

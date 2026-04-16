@@ -221,6 +221,15 @@ def _run_mc_chunk(
     p95 = np.nanpercentile(accumulator, 95, axis=0).astype("float32")
     sd  = np.nanstd(accumulator, axis=0).astype("float32")
 
+    # Restore NaN for pixels where AGB input was nodata: the 0-substitution at
+    # line 131 keeps the MC loop numerically stable, but results for those
+    # pixels are meaningless and must not be written to the output rasters.
+    valid_px = np.isfinite(agb_chunk)
+    p05 = np.where(valid_px, p05, np.nan)
+    p50 = np.where(valid_px, p50, np.nan)
+    p95 = np.where(valid_px, p95, np.nan)
+    sd  = np.where(valid_px, sd,  np.nan)
+
     var_agb = float(np.nanmean(np.nanvar(var_agb_acc, axis=0)))
     var_rsr = float(np.nanmean(np.nanvar(var_rsr_acc, axis=0)))
     var_cf  = float(np.nanmean(np.nanvar(var_cf_acc,  axis=0)))

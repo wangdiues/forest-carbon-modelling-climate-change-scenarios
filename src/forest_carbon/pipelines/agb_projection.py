@@ -30,6 +30,7 @@ Outputs
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -164,6 +165,13 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         agb_2020.profile,
         band_names=["AGB_2024_projected_t_ha"],
     )
+    # Publish to the canonical config path so checks.py and downstream stages
+    # can locate the file regardless of whether version_outputs is enabled.
+    _canon_agb = config.resolve_path(config.rasters.agb_2024_projected)
+    if _canon_agb != raster_path:
+        _canon_agb.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(raster_path, _canon_agb)
+
     ci_low_path = write_raster(
         context.rasters_dir / "AGB_2024_CI_low_500m.tif",
         projected_agb_ci_low,
