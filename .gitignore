@@ -1,3 +1,7 @@
+# AI assistant instruction files (local only)
+CLAUDE.md
+GEMINI.md
+
 # Security: Project credentials (README pushed, actual credential files ignored)
 credentials/*
 !credentials/README.md
@@ -30,9 +34,10 @@ outputs/maps/
 outputs/figures/
 outputs/models/
 outputs/tables/
-outputs/OUTPUT_MANIFEST.csv
 outputs/run_metadata.json
 outputs/PROVENANCE.md
+# Allow only the manifest summary
+!outputs/OUTPUT_MANIFEST.csv
 
 # Logs and temp files
 *.log
