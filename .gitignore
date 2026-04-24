@@ -1,5 +1,6 @@
-# Security: Project credentials
-credentials/
+# Security: Project credentials (README pushed, actual credential files ignored)
+credentials/*
+!credentials/README.md
 
 # Python
 .venv/
@@ -25,12 +26,42 @@ data/tables/
 outputs/runs/
 outputs/FINAL/
 outputs/rasters/
+outputs/maps/
+outputs/figures/
+outputs/models/
+outputs/tables/
+outputs/OUTPUT_MANIFEST.csv
+outputs/run_metadata.json
+outputs/PROVENANCE.md
 
 # Logs and temp files
 *.log
 echo
-"EXIT*"
-"New Text Document.txt"
+EXIT*
+New Text Document.txt
 climate_proj_run.log
 climate_proj_stderr.log
 climate_proj_stdout.log
+
+# Repo-local cache directories (kept local, not committed)
+.pip_cache/
+.mpl_config/
+.mypy_cache/
+
+# Claude Code local settings (session data, not project config)
+.claude/
+
+# Manuscripts — ignore everything except the main manuscript document
+manuscripts/*
+!manuscripts/bhutan_forest_carbon_manuscript.docx
+
+# NFI reports and datasets (too large; PDFs are off-repo)
+nfi_reports_2022_bhutan/
+
+# Working/review documents (local only)
+review/
+concepts/
+
+# Temp dir contents (keep directory, ignore contents)
+tmp/*
+!tmp/.gitkeep

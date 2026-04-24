@@ -8,6 +8,7 @@ fixtures from conftest.py.  They verify:
 * the manifest CSV is written even when a stage raises an exception
 * the artifact registry is populated correctly
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,8 +18,6 @@ import pytest
 
 from forest_carbon.config import AppConfig
 from forest_carbon.pipeline_runner import run_pipeline
-from forest_carbon.runtime import create_run_context
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -48,6 +47,14 @@ def test_e2e_agb_bgb_carbon_stages(minimal_config: AppConfig) -> None:
     assert "agb_projection" in stage_names
     assert "bgb_estimation" in stage_names
     assert "carbon_stock" in stage_names
+    assert (minimal_config.output_root / "run_metadata.json").exists()
+    assert (minimal_config.output_root / "OUTPUT_MANIFEST.csv").exists()
+    assert (minimal_config.output_root / "PROVENANCE.md").exists()
+    assert (minimal_config.output_root / "rasters").exists()
+    assert (minimal_config.output_root / "maps").exists()
+    assert (minimal_config.output_root / "tables").exists()
+    assert (minimal_config.output_root / "figures").exists()
+    assert (minimal_config.output_root / "models").exists()
 
 
 def test_e2e_agb_projection_outputs_rasters(minimal_config: AppConfig) -> None:
@@ -68,8 +75,9 @@ def test_e2e_manifest_written_on_stage_failure(minimal_config: AppConfig) -> Non
 
     This tests the try/finally guarantee in pipeline_runner.run_pipeline.
     """
-    from forest_carbon.pipeline_runner import STAGE_FUNCTIONS
     from unittest.mock import patch
+
+    from forest_carbon.pipeline_runner import STAGE_FUNCTIONS
 
     def _failing_stage(config, context, state):
         raise RuntimeError("Simulated stage failure")
@@ -79,7 +87,7 @@ def test_e2e_manifest_written_on_stage_failure(minimal_config: AppConfig) -> Non
 
     with patch.dict(STAGE_FUNCTIONS, patched, clear=False):
         with pytest.raises(RuntimeError, match="Simulated stage failure"):
-            context = run_pipeline(
+            run_pipeline(
                 minimal_config,
                 stages=["agb_projection"],
                 skip_preflight=True,

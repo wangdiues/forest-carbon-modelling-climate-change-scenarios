@@ -65,7 +65,9 @@ def normalize_category(value: object) -> str:
     return str(value).strip().lower()
 
 
-def map_categories(series: pd.Series, lookup: dict[str, float], *, default: float = np.nan) -> pd.Series:
+def map_categories(
+    series: pd.Series, lookup: dict[str, float], *, default: float = np.nan
+) -> pd.Series:
     """Map a categorical pandas Series to float values using a lookup dictionary.
 
     Category matching is case-insensitive and whitespace-tolerant on both the

@@ -77,7 +77,7 @@ def _ratio_raster(config: AppConfig, reference_raster, *, stage: str) -> np.ndar
         dtype="float32",
     )
     LOGGER.info("%s generated ratio raster from %s", stage, config.vectors.forest_type)
-    return ratio
+    return np.asarray(ratio, dtype="float32")
 
 
 def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[str, Path]:

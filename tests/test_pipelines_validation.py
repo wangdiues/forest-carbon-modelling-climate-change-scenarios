@@ -1,4 +1,5 @@
 """Integration tests for pipelines/validation.py."""
+
 from __future__ import annotations
 
 from pathlib import Path

@@ -18,6 +18,12 @@ import pandas as pd
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 
+def _has_variation(values: np.ndarray) -> bool:
+    """Return ``True`` when *values* contain more than numerical noise."""
+    std = float(np.nanstd(values))
+    return np.isfinite(std) and std > np.finfo("float64").eps
+
+
 def _valid_pairs(observed: np.ndarray, predicted: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Return only the finite (observed, predicted) pairs from two arrays.
 
@@ -77,7 +83,7 @@ def correlation_r_squared(observed: np.ndarray, predicted: np.ndarray) -> float:
     clean_observed, clean_predicted = _valid_pairs(observed, predicted)
     if clean_observed.size < 2:
         return float("nan")
-    if np.nanstd(clean_observed) == 0.0 or np.nanstd(clean_predicted) == 0.0:
+    if not _has_variation(clean_observed) or not _has_variation(clean_predicted):
         return float("nan")
     correlation = np.corrcoef(clean_observed, clean_predicted)[0, 1]
     return float(correlation**2)
@@ -108,7 +114,7 @@ def summarise_predictions(observed: np.ndarray, predicted: np.ndarray) -> dict[s
         nan = float("nan")
         return {"n": float(n), "r2": nan, "corr_r2": nan, "rmse": nan, "mae": nan, "mbe": nan}
     r2_val = float(r2_score(clean_obs, clean_pred))
-    if np.nanstd(clean_obs) == 0.0 or np.nanstd(clean_pred) == 0.0:
+    if not _has_variation(clean_obs) or not _has_variation(clean_pred):
         corr_r2_val = float("nan")
     else:
         corr = np.corrcoef(clean_obs, clean_pred)[0, 1]

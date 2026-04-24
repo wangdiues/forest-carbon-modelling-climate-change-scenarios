@@ -49,7 +49,11 @@ def _download_with_retry(
             wait = 2**attempt
             LOGGER.warning(
                 "Download attempt %d/%d failed for %s: %s. Retrying in %ds.",
-                attempt, max_retries, url, exc, wait,
+                attempt,
+                max_retries,
+                url,
+                exc,
+                wait,
             )
             time.sleep(wait)
 

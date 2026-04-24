@@ -46,17 +46,14 @@ from joblib import Parallel, delayed
 from scipy.stats import kendalltau, theilslopes
 
 from ..config import AppConfig
-from ..constants import DEFAULT_NPP_YEARS
 from ..plots import save_line_plot, save_raster_map
 from ..raster_utils import align_raster_to_reference, open_raster, write_raster
-from ..runtime import RunContext
+from ..runtime import RunContext, effective_n_jobs
 
 LOGGER = logging.getLogger(__name__)
 
 
-def _process_chunk(
-    pixel_rows: np.ndarray, years: np.ndarray, min_observations: int
-) -> np.ndarray:
+def _process_chunk(pixel_rows: np.ndarray, years: np.ndarray, min_observations: int) -> np.ndarray:
     """Compute trend metrics for a block of pixels; returns shape (n_pixels, 3)."""
     return np.asarray(
         [_trend_metrics(years, pv, min_observations) for pv in pixel_rows],
@@ -64,7 +61,9 @@ def _process_chunk(
     )
 
 
-def _trend_metrics(years: np.ndarray, values: np.ndarray, min_observations: int) -> tuple[float, float, float]:
+def _trend_metrics(
+    years: np.ndarray, values: np.ndarray, min_observations: int
+) -> tuple[float, float, float]:
     """Compute Theil-Sen slope, intercept, and Mann-Kendall p-value for one pixel.
 
     Returns ``(nan, nan, nan)`` when fewer than *min_observations* finite values
@@ -100,6 +99,9 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     stage = "npp_trends"
     LOGGER.info("Running %s", stage)
 
+    npp_years = tuple(range(config.science.npp_start_year, config.science.npp_end_year + 1))
+    yr_range = f"{config.science.npp_start_year}-{config.science.npp_end_year}"
+
     expected_paths = config.expected_npp_paths()
     reference = open_raster(expected_paths[0])
     stack = np.stack(
@@ -110,8 +112,8 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         axis=0,
     )
 
-    flat_stack = stack.reshape(len(DEFAULT_NPP_YEARS), -1).T
-    years = np.asarray(DEFAULT_NPP_YEARS, dtype="float64")
+    flat_stack = stack.reshape(len(npp_years), -1).T
+    years = np.asarray(npp_years, dtype="float64")
 
     chunk_size = config.modeling.npp_chunk_size
     n_pixels = flat_stack.shape[0]
@@ -120,8 +122,8 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         for start in range(0, n_pixels, chunk_size)
     ]
     # Use thread-based parallelism (scipy releases the GIL for theilslopes).
-    # Fall back to sequential (n_jobs=1) when max_workers is unset (0).
-    n_jobs = config.runtime.max_workers if config.runtime.max_workers > 0 else 1
+    # max_workers <= 0 means "auto", i.e. use all available cores.
+    n_jobs = effective_n_jobs(config.runtime.max_workers)
     results_list: list[np.ndarray] = Parallel(n_jobs=n_jobs, prefer="threads")(
         delayed(_process_chunk)(chunk, years, config.modeling.npp_min_observations)
         for chunk in chunks
@@ -143,25 +145,25 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     trend_dir = context.rasters_dir / "NPP_trends"
     trend_dir.mkdir(parents=True, exist_ok=True)
     slope_path = write_raster(
-        trend_dir / "NPP_Theil_Sen_Slope_2014-2024.tif",
+        trend_dir / f"NPP_Theil_Sen_Slope_{yr_range}.tif",
         slope_grid,
         reference.profile,
         band_names=["NPP_Theil_Sen_Slope_gC_m2_yr2"],
     )
     p_value_path = write_raster(
-        trend_dir / "NPP_Mann_Kendall_P_Value_2014-2024.tif",
+        trend_dir / f"NPP_Mann_Kendall_P_Value_{yr_range}.tif",
         p_value_grid,
         reference.profile,
         band_names=["NPP_Mann_Kendall_P_Value"],
     )
     significant_path = write_raster(
-        trend_dir / "NPP_Significant_Trend_p005_2014-2024.tif",
+        trend_dir / f"NPP_Significant_Trend_p005_{yr_range}.tif",
         significant_grid,
         reference.profile,
         band_names=["NPP_Significant_Trend_gC_m2_yr2"],
     )
     trend_stack_path = write_raster(
-        trend_dir / "NPP_Trend_Stack_2014-2024.tif",
+        trend_dir / f"NPP_Trend_Stack_{yr_range}.tif",
         np.stack([slope_grid, intercept_grid, p_value_grid], axis=0),
         reference.profile,
         band_names=["Theil_Sen_Slope", "Intercept", "P_Value"],
@@ -171,7 +173,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         slope_grid,
         reference.profile,
         context.maps_dir / "NPP_Trend_Slope_Map.png",
-        title="NPP Trend (Theil-Sen Slope) 2014-2024",
+        title=f"NPP Trend (Theil-Sen Slope) {yr_range}",
         cmap="BrBG",
         colorbar_label="NPP trend (gC/m2/yr2)",
         midpoint=0.0,
@@ -180,7 +182,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         significant_grid,
         reference.profile,
         context.maps_dir / "NPP_Significant_Trend_Map.png",
-        title="Significant NPP Trends (p < 0.05) 2014-2024",
+        title=f"Significant NPP Trends (p < 0.05) {yr_range}",
         cmap="BrBG",
         colorbar_label="Significant NPP trend (gC/m2/yr2)",
         midpoint=0.0,
@@ -188,7 +190,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
 
     national_average = pd.DataFrame(
         {
-            "year": list(DEFAULT_NPP_YEARS),
+            "year": list(npp_years),
             "mean_npp": [float(np.nanmean(stack[index])) for index in range(stack.shape[0])],
         }
     )
@@ -206,16 +208,31 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
 
     for name, path, artifact_type, description in (
         ("npp_theil_sen_slope", slope_path, "raster", "Theil-Sen slope raster for NPP."),
-        ("npp_mann_kendall_p_value", p_value_path, "raster", "Mann-Kendall p-value raster for NPP."),
+        (
+            "npp_mann_kendall_p_value",
+            p_value_path,
+            "raster",
+            "Mann-Kendall p-value raster for NPP.",
+        ),
         (
             "npp_significant_trend",
             significant_path,
             "raster",
             "Significant NPP trend raster using the configured p-value threshold.",
         ),
-        ("npp_trend_stack", trend_stack_path, "raster", "Combined slope/intercept/p-value raster stack."),
+        (
+            "npp_trend_stack",
+            trend_stack_path,
+            "raster",
+            "Combined slope/intercept/p-value raster stack.",
+        ),
         ("npp_trend_slope_map", slope_map, "figure", "Rendered NPP slope map."),
-        ("npp_significant_trend_map", significant_map, "figure", "Rendered significant NPP trend map."),
+        (
+            "npp_significant_trend_map",
+            significant_map,
+            "figure",
+            "Rendered significant NPP trend map.",
+        ),
         ("national_average_npp", national_average_path, "table", "National average NPP summary."),
         ("national_average_npp_plot", line_plot, "figure", "National average NPP trend plot."),
     ):

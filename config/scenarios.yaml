@@ -3,7 +3,7 @@ project:
   output_dir: outputs
   runs_subdir: runs
   latest_manifest_name: OUTPUT_MANIFEST.csv
-  version_outputs: true
+  version_outputs: false
   write_latest_manifest: true
 
 runtime:

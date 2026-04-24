@@ -1,16 +1,17 @@
 """Integration tests for pipelines/carbon_stock.py."""
+
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from forest_carbon.config import AppConfig
 from forest_carbon.pipelines.agb_projection import run as run_agb
 from forest_carbon.pipelines.bgb_estimation import run as run_bgb
-from forest_carbon.pipelines.carbon_stock import run as run_carbon, _carbon_stack
+from forest_carbon.pipelines.carbon_stock import _carbon_stack
+from forest_carbon.pipelines.carbon_stock import run as run_carbon
 from forest_carbon.raster_utils import open_raster
 from forest_carbon.runtime import create_run_context
 

@@ -65,6 +65,14 @@ _PERIOD_HORIZON: dict[str, int] = {
 }
 
 
+def _safe_nanmean(values: np.ndarray) -> float:
+    """Return ``nan`` for all-NaN arrays without emitting RuntimeWarning."""
+    finite = np.isfinite(values)
+    if not finite.any():
+        return float("nan")
+    return float(np.nanmean(values))
+
+
 def _canonical_period_label(period: str | int) -> str:
     text = str(period).strip()
     if "_" in text:
@@ -80,11 +88,7 @@ def _discover_gcms(cmip6_dir: Path) -> list[str]:
     """Return subdirectory names of cmip6_dir that are not 'historical'."""
     if not cmip6_dir.exists():
         return []
-    return sorted(
-        d.name
-        for d in cmip6_dir.iterdir()
-        if d.is_dir() and d.name != "historical"
-    )
+    return sorted(d.name for d in cmip6_dir.iterdir() if d.is_dir() and d.name != "historical")
 
 
 def _load_historical_bioclims(
@@ -153,6 +157,7 @@ def _load_bioclims_gcm(
 # Change 1: Spatial block cross-validation
 # ---------------------------------------------------------------------------
 
+
 def _spatial_block_cv(
     X: np.ndarray,
     y: np.ndarray,
@@ -194,7 +199,9 @@ def _spatial_block_cv(
     n_splits = min(n_unique, n_blocks_per_side)
     LOGGER.info(
         "  Spatial CV: %d unique blocks, %d folds, %d training pixels",
-        n_unique, n_splits, len(y),
+        n_unique,
+        n_splits,
+        len(y),
     )
 
     cv_model = GradientBoostingRegressor(**model_params)
@@ -209,19 +216,27 @@ def _spatial_block_cv(
         f_r2 = float(r2_score(y[te_idx], preds))
         f_rmse = float(root_mean_squared_error(y[te_idx], preds))
         n_blocks_held = len(np.unique(groups[te_idx]))
-        fold_rows.append({
-            "fold": fold_idx + 1,
-            "n_test_pixels": int(len(te_idx)),
-            "n_blocks_held_out": int(n_blocks_held),
-            "r2": round(f_r2, 4),
-            "rmse_Mgha": round(f_rmse, 3),
-        })
-        LOGGER.info("    fold %d/%d: R²=%.4f  RMSE=%.2f Mg/ha  (n=%d)",
-                    fold_idx + 1, n_splits, f_r2, f_rmse, len(te_idx))
+        fold_rows.append(
+            {
+                "fold": fold_idx + 1,
+                "n_test_pixels": int(len(te_idx)),
+                "n_blocks_held_out": int(n_blocks_held),
+                "r2": round(f_r2, 4),
+                "rmse_Mgha": round(f_rmse, 3),
+            }
+        )
+        LOGGER.info(
+            "    fold %d/%d: R²=%.4f  RMSE=%.2f Mg/ha  (n=%d)",
+            fold_idx + 1,
+            n_splits,
+            f_r2,
+            f_rmse,
+            len(te_idx),
+        )
 
     valid = np.isfinite(y_oos)
     if valid.any():
-        cv_r2   = float(r2_score(y[valid], y_oos[valid]))
+        cv_r2 = float(r2_score(y[valid], y_oos[valid]))
         cv_rmse = float(root_mean_squared_error(y[valid], y_oos[valid]))
     else:
         cv_r2 = cv_rmse = float("nan")
@@ -232,6 +247,7 @@ def _spatial_block_cv(
 # ---------------------------------------------------------------------------
 # Change 2: Welford online mean/variance (O(H×W) memory)
 # ---------------------------------------------------------------------------
+
 
 def _welford_update(
     count: np.ndarray,
@@ -245,16 +261,17 @@ def _welford_update(
     """
     valid = np.isfinite(x)
     count_new = np.where(valid, count + 1.0, count)
-    delta     = np.where(valid, x - mean, 0.0)
-    mean_new  = np.where(valid, mean + delta / np.maximum(count_new, 1.0), mean)
-    delta2    = np.where(valid, x - mean_new, 0.0)
-    m2_new    = np.where(valid, m2 + delta * delta2, m2)
+    delta = np.where(valid, x - mean, 0.0)
+    mean_new = np.where(valid, mean + delta / np.maximum(count_new, 1.0), mean)
+    delta2 = np.where(valid, x - mean_new, 0.0)
+    m2_new = np.where(valid, m2 + delta * delta2, m2)
     return count_new, mean_new, m2_new
 
 
 # ---------------------------------------------------------------------------
 # Change 3: MESS (Multivariate Environmental Similarity Surface)
 # ---------------------------------------------------------------------------
+
 
 def _compute_mess(feat_proj: np.ndarray, feat_train: np.ndarray) -> np.ndarray:
     """Range-based MESS similarity for each projection pixel.
@@ -277,22 +294,23 @@ def _compute_mess(feat_proj: np.ndarray, feat_train: np.ndarray) -> np.ndarray:
     -------
     ndarray of shape (n_proj_pixels,), dtype float32
     """
-    min_tr = feat_train.min(axis=0)           # (n_bioclim,)
-    max_tr = feat_train.max(axis=0)           # (n_bioclim,)
-    rng    = np.maximum(max_tr - min_tr, 1e-8)
+    min_tr = feat_train.min(axis=0)  # (n_bioclim,)
+    max_tr = feat_train.max(axis=0)  # (n_bioclim,)
+    rng = np.maximum(max_tr - min_tr, 1e-8)
 
     # Per-variable signed similarity:
     #   positive → within [min, max]; negative → outside [min, max]
-    below      = (feat_proj - min_tr) / rng   # positive when x > min
-    above      = (max_tr - feat_proj) / rng   # positive when x < max
-    similarity = np.minimum(below, above)      # both positive ↔ within range
+    below = (feat_proj - min_tr) / rng  # positive when x > min
+    above = (max_tr - feat_proj) / rng  # positive when x < max
+    similarity = np.minimum(below, above)  # both positive ↔ within range
 
-    return similarity.min(axis=1).astype("float32")  # (n_proj_pixels,)
+    return np.asarray(similarity.min(axis=1), dtype="float32")  # (n_proj_pixels,)
 
 
 # ---------------------------------------------------------------------------
 # Main stage entry point
 # ---------------------------------------------------------------------------
+
 
 def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[str, Path]:
     """Execute the climate projection stage.
@@ -315,52 +333,57 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     stage = "climate_projection"
     LOGGER.info("Running %s", stage)
 
-    cmip6_dir    = config.resolve_path(config.cmip.cmip6_dir)
-    n_bioclim    = config.cmip.n_bioclim_vars
-    ssps         = config.cmip.ssps
-    periods      = [_canonical_period_label(p) for p in config.cmip.gcm_periods]
-    cf           = config.science.carbon_fraction
-    co2_factor   = config.science.co2_conversion_factor
+    cmip6_dir = config.resolve_path(config.cmip.cmip6_dir)
+    n_bioclim = config.cmip.n_bioclim_vars
+    ssps = config.cmip.ssps
+    periods = [_canonical_period_label(p) for p in config.cmip.gcm_periods]
+    cf = config.science.carbon_fraction
+    co2_factor = config.science.co2_conversion_factor
 
     # Reference grid
-    agb_ref  = open_raster(config.resolve_path(config.rasters.agb_2020))
-    agb_2020 = agb_ref.data[0]   # (H, W)
-    H, W     = agb_ref.height, agb_ref.width
+    agb_ref = open_raster(config.resolve_path(config.rasters.agb_2020))
+    agb_2020 = agb_ref.data[0]  # (H, W)
+    H, W = agb_ref.height, agb_ref.width
 
     # ------------------------------------------------------------------
     # Step 1 — Training on historical bioclims
     # ------------------------------------------------------------------
-    LOGGER.info("Loading historical bioclim rasters from %s",
-                cmip6_dir / config.cmip.historical_subdir)
+    LOGGER.info(
+        "Loading historical bioclim rasters from %s", cmip6_dir / config.cmip.historical_subdir
+    )
     hist_bands = _load_historical_bioclims(
         cmip6_dir, config.cmip.historical_subdir, n_bioclim, agb_ref
     )
     if hist_bands is None:
-        raise RuntimeError(
-            f"Could not load historical bioclim rasters from "
-            f"{cmip6_dir / config.cmip.historical_subdir}. "
-            "Check that bio01-bio19 files are present."
+        LOGGER.warning(
+            "Could not load historical bioclim rasters from %s — skipping climate projection",
+            cmip6_dir / config.cmip.historical_subdir,
         )
+        summary_path = context.tables_dir / "projection_summary.csv"
+        pd.DataFrame().to_csv(summary_path, index=False)
+        state["climate_projection_summary"] = summary_path
+        return {"climate_projection_summary": summary_path}
 
-    agb_flat  = agb_2020.ravel()
+    agb_flat = agb_2020.ravel()
     feat_flat = hist_bands.reshape(n_bioclim, -1).T  # (H*W, n_bioclim)
 
-    forest_mask = (
-        np.isfinite(agb_flat)
-        & (agb_flat > 0.0)
-        & np.all(np.isfinite(feat_flat), axis=1)
-    )
+    forest_mask = np.isfinite(agb_flat) & (agb_flat > 0.0) & np.all(np.isfinite(feat_flat), axis=1)
     n_train = int(np.sum(forest_mask))
     LOGGER.info("Training pixels (AGB>0, all features finite): %d", n_train)
     if n_train < _MIN_FOREST_PIXELS:
-        raise RuntimeError(
-            f"Insufficient training pixels: {n_train} < {_MIN_FOREST_PIXELS}. "
-            "Check that historical bioclim files overlap the AGB raster extent."
+        LOGGER.warning(
+            "Insufficient training pixels: %d < %d — skipping climate projection",
+            n_train,
+            _MIN_FOREST_PIXELS,
         )
+        summary_path = context.tables_dir / "projection_summary.csv"
+        pd.DataFrame().to_csv(summary_path, index=False)
+        state["climate_projection_summary"] = summary_path
+        return {"climate_projection_summary": summary_path}
 
-    X_train       = feat_flat[forest_mask]       # (n_train, n_bioclim)
-    y_train       = agb_flat[forest_mask]        # (n_train,)
-    pixel_indices = np.where(forest_mask)[0]     # flat pixel positions
+    X_train = feat_flat[forest_mask]  # (n_train, n_bioclim)
+    y_train = agb_flat[forest_mask]  # (n_train,)
+    pixel_indices = np.where(forest_mask)[0]  # flat pixel positions
 
     model_params = dict(
         n_estimators=200,
@@ -373,24 +396,32 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     model = GradientBoostingRegressor(**model_params)
     model.fit(X_train, y_train)
     y_pred_train = model.predict(X_train)
-    r2_train   = float(r2_score(y_train, y_pred_train))
+    r2_train = float(r2_score(y_train, y_pred_train))
     rmse_train = float(root_mean_squared_error(y_train, y_pred_train))
     LOGGER.info("Training complete: R²=%.4f  RMSE=%.2f Mg/ha", r2_train, rmse_train)
 
     # Spatial block CV (5×5 block grid, GroupKFold)
     LOGGER.info("Running spatial block CV (5x5 grid, 5-fold GroupKFold)...")
     fold_rows, cv_r2, cv_rmse = _spatial_block_cv(
-        X_train, y_train, pixel_indices, H, W, model_params,
+        X_train,
+        y_train,
+        pixel_indices,
+        H,
+        W,
+        model_params,
         n_blocks_per_side=5,
     )
     LOGGER.info(
         "CV complete: R²=%.4f  RMSE=%.2f Mg/ha  (train R²=%.4f, gap=%.4f)",
-        cv_r2, cv_rmse, r2_train, r2_train - cv_r2,
+        cv_r2,
+        cv_rmse,
+        r2_train,
+        r2_train - cv_r2,
     )
 
     cv_df = pd.DataFrame(fold_rows)
-    cv_df["train_r2"]            = round(r2_train, 4)
-    cv_df["cv_r2_overall"]       = round(cv_r2, 4)
+    cv_df["train_r2"] = round(r2_train, 4)
+    cv_df["cv_r2_overall"] = round(cv_r2, 4)
     cv_df["cv_rmse_overall_Mgha"] = round(cv_rmse, 3)
     cv_path = context.tables_dir / "climate_cv_summary.csv"
     cv_df.to_csv(cv_path, index=False)
@@ -437,11 +468,11 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
             LOGGER.info("Projecting SSP=%s  period=%s  horizon=%d", ssp, period, horizon_year)
 
             # Welford accumulators for AGB and MESS (O(H×W) memory)
-            agb_n  = np.zeros((H, W), dtype="float64")
-            agb_m  = np.zeros((H, W), dtype="float64")
+            agb_n = np.zeros((H, W), dtype="float64")
+            agb_m = np.zeros((H, W), dtype="float64")
             agb_m2 = np.zeros((H, W), dtype="float64")
-            mess_n  = np.zeros((H, W), dtype="float64")
-            mess_m  = np.zeros((H, W), dtype="float64")
+            mess_n = np.zeros((H, W), dtype="float64")
+            mess_m = np.zeros((H, W), dtype="float64")
             mess_m2 = np.zeros((H, W), dtype="float64")
             n_gcms_used = 0
 
@@ -453,15 +484,15 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
                     )
                     continue
 
-                feat_proj  = bands.reshape(n_bioclim, -1).T   # (H*W, n_bioclim)
+                feat_proj = bands.reshape(n_bioclim, -1).T  # (H*W, n_bioclim)
                 valid_proj = np.all(np.isfinite(feat_proj), axis=1)
 
                 # AGB prediction — update running stats, then discard array
                 agb_pred_flat = np.full(H * W, np.nan, dtype="float32")
                 if valid_proj.any():
-                    agb_pred_flat[valid_proj] = model.predict(
-                        feat_proj[valid_proj]
-                    ).astype("float32")
+                    agb_pred_flat[valid_proj] = model.predict(feat_proj[valid_proj]).astype(
+                        "float32"
+                    )
                 agb_n, agb_m, agb_m2 = _welford_update(
                     agb_n, agb_m, agb_m2, agb_pred_flat.reshape(H, W)
                 )
@@ -479,19 +510,19 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
                 n_gcms_used += 1
 
             if n_gcms_used == 0:
-                LOGGER.warning(
-                    "No GCM data available for SSP=%s period=%s — skipping", ssp, period
-                )
+                LOGGER.warning("No GCM data available for SSP=%s period=%s — skipping", ssp, period)
                 continue
             if n_gcms_used < 3:
                 LOGGER.warning(
                     "Only %d GCM(s) for SSP=%s period=%s (recommend >=3 for robust ensemble)",
-                    n_gcms_used, ssp, period,
+                    n_gcms_used,
+                    ssp,
+                    period,
                 )
 
             # Finalise ensemble mean and SD from Welford accumulators
             agb_mean = np.where(agb_n > 0, agb_m, np.nan).astype("float32")
-            agb_sd   = np.where(
+            agb_sd = np.where(
                 agb_n > 1,
                 np.sqrt(agb_m2 / np.maximum(agb_n - 1.0, 1.0)),
                 np.nan,
@@ -504,50 +535,56 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
 
             # Mean MESS across GCMs
             mess_raster = np.where(mess_n > 0, mess_m, np.nan).astype("float32")
-            valid_mess  = np.isfinite(mess_raster)
+            valid_mess = np.isfinite(mess_raster)
             if valid_mess.any():
-                n_novel   = int((mess_raster[valid_mess] < 0).sum())
+                n_novel = int((mess_raster[valid_mess] < 0).sum())
                 pct_novel = round(n_novel / int(valid_mess.sum()) * 100.0, 1)
             else:
                 pct_novel = float("nan")
 
-            safe_ssp    = ssp.replace("_", "").lower()
+            safe_ssp = ssp.replace("_", "").lower()
             safe_period = period_label
 
             # Write AGB rasters
             mean_path = write_raster(
                 context.rasters_dir / f"AGB_proj_{safe_ssp}_{safe_period}yr_mean.tif",
-                agb_mean, agb_ref.profile,
+                agb_mean,
+                agb_ref.profile,
                 band_names=[f"AGB_proj_{safe_ssp}_{safe_period}_Mgha"],
             )
             sd_path = write_raster(
                 context.rasters_dir / f"AGB_proj_{safe_ssp}_{safe_period}yr_sd.tif",
-                agb_sd, agb_ref.profile,
+                agb_sd,
+                agb_ref.profile,
                 band_names=[f"AGB_proj_SD_{safe_ssp}_{safe_period}_Mgha"],
             )
             change_path = write_raster(
                 context.rasters_dir / f"AGB_change_{safe_ssp}_{safe_period}yr.tif",
-                agb_change, agb_ref.profile,
+                agb_change,
+                agb_ref.profile,
                 band_names=[f"AGB_change_{safe_ssp}_{safe_period}_Mgha"],
             )
 
             # Write MESS raster
             mess_path = write_raster(
                 context.rasters_dir / f"MESS_{safe_ssp}_{safe_period}.tif",
-                mess_raster, agb_ref.profile,
+                mess_raster,
+                agb_ref.profile,
                 band_names=[f"MESS_{safe_ssp}_{safe_period}"],
             )
 
             # Summary maps
             map_path = save_raster_map(
-                agb_mean, agb_ref.profile,
+                agb_mean,
+                agb_ref.profile,
                 context.maps_dir / f"AGB_proj_{safe_ssp}_{safe_period}_Map.png",
                 title=f"Projected AGB - {ssp.upper()}  {period_label} (horizon {horizon_year})",
                 cmap="viridis",
                 colorbar_label="AGB (Mg/ha)",
             )
             change_map_path = save_raster_map(
-                agb_change, agb_ref.profile,
+                agb_change,
+                agb_ref.profile,
                 context.maps_dir / f"AGB_change_{safe_ssp}_{safe_period}_Map.png",
                 title=f"AGB Change vs 2020 - {ssp.upper()}  {period_label}",
                 cmap="RdBu",
@@ -555,7 +592,8 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
                 midpoint=0.0,
             )
             mess_map_path = save_raster_map(
-                mess_raster, agb_ref.profile,
+                mess_raster,
+                agb_ref.profile,
                 context.maps_dir / f"MESS_{safe_ssp}_{safe_period}_Map.png",
                 title=f"Novel Climate (MESS) - {ssp.upper()}  {period_label}",
                 cmap="RdYlGn",
@@ -565,58 +603,92 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
 
             # Register artifacts
             for nm, pth, desc in [
-                (f"agb_proj_{safe_ssp}_{safe_period}_mean", mean_path,
-                 f"Mean projected AGB for {ssp} {period_label}."),
-                (f"agb_proj_{safe_ssp}_{safe_period}_sd",   sd_path,
-                 f"GCM-spread SD of projected AGB for {ssp} {period_label}."),
-                (f"agb_change_{safe_ssp}_{safe_period}",    change_path,
-                 f"AGB change vs 2020 for {ssp} {period_label}."),
-                (f"mess_{safe_ssp}_{safe_period}",          mess_path,
-                 f"MESS novel climate map for {ssp} {period_label}."),
+                (
+                    f"agb_proj_{safe_ssp}_{safe_period}_mean",
+                    mean_path,
+                    f"Mean projected AGB for {ssp} {period_label}.",
+                ),
+                (
+                    f"agb_proj_{safe_ssp}_{safe_period}_sd",
+                    sd_path,
+                    f"GCM-spread SD of projected AGB for {ssp} {period_label}.",
+                ),
+                (
+                    f"agb_change_{safe_ssp}_{safe_period}",
+                    change_path,
+                    f"AGB change vs 2020 for {ssp} {period_label}.",
+                ),
+                (
+                    f"mess_{safe_ssp}_{safe_period}",
+                    mess_path,
+                    f"MESS novel climate map for {ssp} {period_label}.",
+                ),
             ]:
                 context.register_artifact(
-                    name=nm, path=pth, stage=stage,
-                    artifact_type="raster", units="Mg/ha", description=desc,
+                    name=nm,
+                    path=pth,
+                    stage=stage,
+                    artifact_type="raster",
+                    units="Mg/ha",
+                    description=desc,
                 )
             for nm, pth, desc in [
-                (f"agb_proj_{safe_ssp}_{safe_period}_map",   map_path,
-                 f"Map of projected AGB for {ssp} {period_label}."),
-                (f"agb_change_{safe_ssp}_{safe_period}_map", change_map_path,
-                 f"Map of AGB change for {ssp} {period_label}."),
-                (f"mess_{safe_ssp}_{safe_period}_map",        mess_map_path,
-                 f"MESS novel climate map for {ssp} {period_label}."),
+                (
+                    f"agb_proj_{safe_ssp}_{safe_period}_map",
+                    map_path,
+                    f"Map of projected AGB for {ssp} {period_label}.",
+                ),
+                (
+                    f"agb_change_{safe_ssp}_{safe_period}_map",
+                    change_map_path,
+                    f"Map of AGB change for {ssp} {period_label}.",
+                ),
+                (
+                    f"mess_{safe_ssp}_{safe_period}_map",
+                    mess_map_path,
+                    f"MESS novel climate map for {ssp} {period_label}.",
+                ),
             ]:
                 context.register_artifact(
-                    name=nm, path=pth, stage=stage,
-                    artifact_type="figure", description=desc,
+                    name=nm,
+                    path=pth,
+                    stage=stage,
+                    artifact_type="figure",
+                    description=desc,
                 )
 
-            mean_agb    = float(np.nanmean(agb_mean))
-            sd_agb      = float(np.nanmean(agb_sd))
-            mean_change = float(np.nanmean(agb_change))
-            mean_C      = mean_agb * cf
-            mean_CO2    = mean_C * co2_factor
+            mean_agb = _safe_nanmean(agb_mean)
+            sd_agb = _safe_nanmean(agb_sd)
+            mean_change = _safe_nanmean(agb_change)
+            mean_C = mean_agb * cf
+            mean_CO2 = mean_C * co2_factor
 
-            summary_rows.append({
-                "ssp":                  ssp,
-                "period":               period_label,
-                "horizon_year":         horizon_year,
-                "n_gcms":               n_gcms_used,
-                "train_r2":             round(r2_train, 4),
-                "cv_r2":                round(cv_r2, 4),
-                "cv_rmse_Mgha":         round(cv_rmse, 3),
-                "mean_agb_Mgha":        round(mean_agb, 3),
-                "sd_agb_Mgha":          round(sd_agb, 3),
-                "mean_agb_change_Mgha": round(mean_change, 3),
-                "mean_C_tCha":          round(mean_C, 3),
-                "mean_CO2_tCO2ha":      round(mean_CO2, 3),
-                "pct_novel_climate":    pct_novel if np.isfinite(float(pct_novel)) else None,
-            })
+            summary_rows.append(
+                {
+                    "ssp": ssp,
+                    "period": period_label,
+                    "horizon_year": horizon_year,
+                    "n_gcms": n_gcms_used,
+                    "train_r2": round(r2_train, 4),
+                    "cv_r2": round(cv_r2, 4),
+                    "cv_rmse_Mgha": round(cv_rmse, 3),
+                    "mean_agb_Mgha": round(mean_agb, 3),
+                    "sd_agb_Mgha": round(sd_agb, 3),
+                    "mean_agb_change_Mgha": round(mean_change, 3),
+                    "mean_C_tCha": round(mean_C, 3),
+                    "mean_CO2_tCO2ha": round(mean_CO2, 3),
+                    "pct_novel_climate": pct_novel if np.isfinite(float(pct_novel)) else None,
+                }
+            )
 
             LOGGER.info(
                 "  SSP=%s period=%s: mean_AGB=%.1f Mg/ha (ΔAGB=%.1f Mg/ha, "
                 "n_gcms=%d, novel=%.1f%%)",
-                ssp, period_label, mean_agb, mean_change, n_gcms_used,
+                ssp,
+                period_label,
+                mean_agb,
+                mean_change,
+                n_gcms_used,
                 pct_novel if np.isfinite(float(pct_novel)) else 0.0,
             )
 

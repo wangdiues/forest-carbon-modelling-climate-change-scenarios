@@ -1,13 +1,11 @@
 """Tests for checks.py — preflight, smoke, and sanity check functions."""
+
 from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from forest_carbon.checks import run_preflight, run_sanity, run_smoke
-from forest_carbon.config import AppConfig, ModelingSettings, ScienceSettings
-
+from forest_carbon.config import AppConfig, ScienceSettings
 
 # ---------------------------------------------------------------------------
 # run_smoke
@@ -83,9 +81,10 @@ def test_run_preflight_passes_when_agb_files_exist(minimal_config: AppConfig) ->
     assert report.ok, report.errors
 
 
-def test_run_preflight_fails_when_agb_raster_missing(minimal_config: AppConfig, tmp_path: Path) -> None:
+def test_run_preflight_fails_when_agb_raster_missing(
+    minimal_config: AppConfig, tmp_path: Path
+) -> None:
     import dataclasses
-    from forest_carbon.config import RasterInputs
 
     bad = dataclasses.replace(
         minimal_config,

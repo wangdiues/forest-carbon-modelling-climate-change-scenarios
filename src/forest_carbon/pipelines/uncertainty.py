@@ -2,8 +2,8 @@
 
 Algorithm
 ---------
-Monte Carlo simulation (N=1000 iterations by default) propagates uncertainty
-from four input sources:
+Monte Carlo simulation (N = ``config.soil.mc_iterations``) propagates
+uncertainty from four input sources:
 
 1. AGB — 20% coefficient of variation, truncated Normal (min 0).
 2. Carbon fraction (CF) — Uniform(0.45, 0.50).
@@ -16,12 +16,16 @@ For each iteration:
     C_BGB_m  = BGB_m × CF_m
     C_Total_m = C_AGB_m + C_BGB_m (+ SOC_m if SOC available)
 
-Simulation runs in spatial chunks (default chunk size from
-``config.modeling.npp_chunk_size``) to avoid memory exhaustion.
+Simulation runs in spatial chunks (``config.soil.mc_chunk_size`` pixels per
+iteration) to avoid memory exhaustion.
 
-Variance decomposition uses the one-factor-at-a-time (OFAT) approach:
-four additional experiments each fix three inputs at their per-pixel median
-and vary only one, giving first-order sensitivity fractions.
+Variance decomposition uses the Saltelli (2010) estimator for Sobol global
+sensitivity indices.  A base sample matrix A and a resample matrix B are drawn
+(each size ``_N_SOBOL`` × n_pixels), and k cross-matrices C_i (B with column i
+replaced by A) yield first-order (S1) and total-order (ST) Sobol indices for
+the four factor groups: AGB observation error, RSR model structure, CF model
+structure, and SOC uncertainty.  The computation is chunked over pixels so
+memory usage is O(mc_chunk_size × _N_SOBOL) regardless of raster size.
 
 Inputs
 ------
@@ -41,6 +45,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TypedDict
 
 import geopandas as gpd
 import numpy as np
@@ -51,15 +56,28 @@ from ..config import AppConfig
 from ..plots import save_raster_map
 from ..raster_utils import align_raster_to_reference, open_raster, write_raster
 from ..runtime import RunContext
-from .common import state_or_config_path
 
 LOGGER = logging.getLogger(__name__)
 
-_N_ITERATIONS = 1000
-_AGB_CV = 0.20          # coefficient of variation for AGB
+_AGB_CV = 0.20  # coefficient of variation for AGB
 _CF_LO = 0.45
 _CF_HI = 0.50
 _RSR_CV = 0.15
+_N_SOBOL = 256  # base sample count for Saltelli; total evals = _N_SOBOL * (k+2)
+
+
+class SobolRow(TypedDict):
+    factor: str
+    S1: float
+    ST: float
+
+
+def _safe_nanmean(values: np.ndarray) -> float:
+    """Return ``nan`` for all-NaN arrays without emitting RuntimeWarning."""
+    finite = np.isfinite(values)
+    if not finite.any():
+        return float("nan")
+    return float(np.nanmean(values))
 
 
 def _rasterize_rsr(config: AppConfig, reference) -> np.ndarray:
@@ -81,7 +99,7 @@ def _rasterize_rsr(config: AppConfig, reference) -> np.ndarray:
         fill=0.0,
         dtype="float32",
     )
-    return rsr_arr
+    return np.asarray(rsr_arr, dtype="float32")
 
 
 def _lognormal_params_from_quantiles(q05: float, mean: float, q95: float) -> tuple[float, float]:
@@ -99,146 +117,190 @@ def _lognormal_params_from_quantiles(q05: float, mean: float, q95: float) -> tup
         sigma = (np.log(q95) - np.log(q05)) / (2.0 * 1.645)
         sigma = float(np.clip(sigma, 0.01, 2.0))
         # Adjust mu so that E[X] = exp(mu + sigma²/2) ≈ mean
-        mu = np.log(max(mean, 1e-6)) - 0.5 * sigma ** 2
+        mu = np.log(max(mean, 1e-6)) - 0.5 * sigma**2
     else:
         sigma = 0.3
-        mu = np.log(max(mean, 1e-6)) - 0.5 * sigma ** 2
+        mu = np.log(max(mean, 1e-6)) - 0.5 * sigma**2
     return float(mu), float(sigma)
 
 
+def _soc_lognormal_params_vectorized(
+    soc_mean: np.ndarray,
+    soc_q05: np.ndarray | None,
+    soc_q95: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized lognormal (mu, sigma) for every pixel from mean/Q05/Q95."""
+    safe_mean = np.maximum(soc_mean, 1e-9)
+    sigma = np.full(len(soc_mean), 0.3, dtype="float64")
+    if soc_q05 is not None and soc_q95 is not None:
+        valid = (soc_q05 > 0.0) & (soc_q95 > soc_q05)
+        sigma = np.where(
+            valid,
+            np.clip(
+                (np.log(np.maximum(soc_q95, 1e-9)) - np.log(np.maximum(soc_q05, 1e-9)))
+                / (2.0 * 1.645),
+                0.01,
+                2.0,
+            ),
+            0.3,
+        )
+    mu = np.log(safe_mean) - 0.5 * sigma**2
+    return mu.astype("float64"), sigma.astype("float64")
+
+
 def _run_mc_chunk(
-    agb_chunk: np.ndarray,      # (chunk_size,) float32
-    rsr_chunk: np.ndarray,      # (chunk_size,) float32
-    soc_chunk: np.ndarray | None,  # (chunk_size,) or None
-    soc_q05_chunk: np.ndarray | None,
-    soc_q95_chunk: np.ndarray | None,
+    agb_chunk: np.ndarray,
+    rsr_chunk: np.ndarray,
+    soc_ln_mu_chunk: np.ndarray | None,
+    soc_ln_sigma_chunk: np.ndarray | None,
     n_iter: int,
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
-    """Run Monte Carlo for one spatial chunk.
-
-    Returns dict of 1-D arrays (chunk_size,) for P05/P50/P95/SD and
-    variance contributions from each factor.
-    """
+    """Run Monte Carlo for one spatial chunk; returns P05/P50/P95/SD arrays."""
     n = len(agb_chunk)
+    agb_safe = np.where(np.isfinite(agb_chunk), agb_chunk, 0.0).astype("float32")
+    rsr_safe = np.where(np.isfinite(rsr_chunk), rsr_chunk, 0.0).astype("float32")
+    has_soc = soc_ln_mu_chunk is not None and soc_ln_sigma_chunk is not None
+
     accumulator = np.zeros((n_iter, n), dtype="float32")
-    var_agb_acc  = np.zeros((n_iter, n), dtype="float32")
-    var_rsr_acc  = np.zeros((n_iter, n), dtype="float32")
-    var_cf_acc   = np.zeros((n_iter, n), dtype="float32")
-    var_soc_acc  = np.zeros((n_iter, n), dtype="float32")
-
-    # Precompute medians for OFAT
-    agb_med  = np.where(np.isfinite(agb_chunk), agb_chunk, 0.0)
-    rsr_med  = np.where(np.isfinite(rsr_chunk), rsr_chunk, 0.0)
-    cf_med   = 0.5 * (_CF_LO + _CF_HI)
-
-    # SOC lognormal parameters per pixel
-    has_soc = soc_chunk is not None
-    if has_soc:
-        soc_safe  = np.where(np.isfinite(soc_chunk) & (soc_chunk > 0.0), soc_chunk, 1e-6)
-        soc_q05_s = np.where(soc_q05_chunk is not None and np.isfinite(soc_q05_chunk), soc_q05_chunk, soc_safe * 0.5)
-        soc_q95_s = np.where(soc_q95_chunk is not None and np.isfinite(soc_q95_chunk), soc_q95_chunk, soc_safe * 1.5)
-        # Vectorized lognormal params
-        soc_ln_mu    = np.log(np.maximum(soc_safe, 1e-9)) - 0.0  # placeholder
-        soc_ln_sigma = np.full(n, 0.3, dtype="float64")
-        for px in range(n):
-            mu_px, sigma_px = _lognormal_params_from_quantiles(
-                float(soc_q05_s[px]),
-                float(soc_safe[px]),
-                float(soc_q95_s[px]),
-            )
-            soc_ln_mu[px]    = mu_px
-            soc_ln_sigma[px] = sigma_px
-        soc_med = np.exp(soc_ln_mu + 0.5 * soc_ln_sigma ** 2).astype("float32")
-    else:
-        soc_med = np.zeros(n, dtype="float32")
-
     for m in range(n_iter):
-        # Sample stochastic inputs
         agb_m = np.maximum(
-            0.0,
-            rng.normal(agb_med, agb_med * _AGB_CV).astype("float32"),
+            0.0, rng.normal(agb_safe, np.maximum(agb_safe * _AGB_CV, 1e-9)).astype("float32")
         )
-        cf_m  = float(rng.uniform(_CF_LO, _CF_HI))
+        cf_m = float(rng.uniform(_CF_LO, _CF_HI))
         rsr_m = np.maximum(
-            0.0,
-            rng.normal(rsr_med, np.maximum(rsr_med * _RSR_CV, 1e-9)).astype("float32"),
+            0.0, rng.normal(rsr_safe, np.maximum(rsr_safe * _RSR_CV, 1e-9)).astype("float32")
         )
-
-        bgb_m    = agb_m * rsr_m
-        c_agb_m  = agb_m * cf_m
-        c_bgb_m  = bgb_m * cf_m
-
+        c_total_m = agb_m * (1.0 + rsr_m) * cf_m
         if has_soc:
-            soc_m = np.exp(
-                rng.normal(soc_ln_mu, soc_ln_sigma).astype("float32")
-            ).astype("float32")
-            soc_m = np.maximum(0.0, soc_m)
-            c_total_m = c_agb_m + c_bgb_m + soc_m
-        else:
-            c_total_m = c_agb_m + c_bgb_m
-
+            assert soc_ln_mu_chunk is not None and soc_ln_sigma_chunk is not None
+            soc_m = np.maximum(
+                0.0, np.exp(rng.normal(soc_ln_mu_chunk, soc_ln_sigma_chunk)).astype("float32")
+            )
+            c_total_m = c_total_m + soc_m
         accumulator[m] = c_total_m
 
-        # OFAT: vary only AGB, fix others at median
-        agb_only = np.maximum(
-            0.0,
-            rng.normal(agb_med, agb_med * _AGB_CV).astype("float32"),
-        )
-        bgb_only = agb_only * rsr_med
-        c_agb_only = (agb_only + bgb_only) * cf_med
-        c_agb_only += soc_med if has_soc else 0.0
-        var_agb_acc[m] = c_agb_only
-
-        # OFAT: vary only RSR
-        rsr_only = np.maximum(
-            0.0,
-            rng.normal(rsr_med, np.maximum(rsr_med * _RSR_CV, 1e-9)).astype("float32"),
-        )
-        bgb_rsr_only = agb_med * rsr_only
-        c_rsr_only = (agb_med + bgb_rsr_only) * cf_med
-        c_rsr_only += soc_med if has_soc else 0.0
-        var_rsr_acc[m] = c_rsr_only
-
-        # OFAT: vary only CF
-        cf_only_v = float(rng.uniform(_CF_LO, _CF_HI))
-        bgb_cf_only = agb_med * rsr_med
-        c_cf_only = (agb_med + bgb_cf_only) * cf_only_v
-        c_cf_only += soc_med if has_soc else 0.0
-        var_cf_acc[m] = c_cf_only
-
-        # OFAT: vary only SOC
-        if has_soc:
-            soc_only_m = np.exp(
-                rng.normal(soc_ln_mu, soc_ln_sigma).astype("float32")
-            ).astype("float32")
-            soc_only_m = np.maximum(0.0, soc_only_m)
-            c_soc_only = (agb_med + agb_med * rsr_med) * cf_med + soc_only_m
-            var_soc_acc[m] = c_soc_only
-
-    p05 = np.nanpercentile(accumulator, 5, axis=0).astype("float32")
-    p50 = np.nanpercentile(accumulator, 50, axis=0).astype("float32")
-    p95 = np.nanpercentile(accumulator, 95, axis=0).astype("float32")
-    sd  = np.nanstd(accumulator, axis=0).astype("float32")
-
-    # Restore NaN for pixels where AGB input was nodata: the 0-substitution at
-    # line 131 keeps the MC loop numerically stable, but results for those
-    # pixels are meaningless and must not be written to the output rasters.
     valid_px = np.isfinite(agb_chunk)
-    p05 = np.where(valid_px, p05, np.nan)
-    p50 = np.where(valid_px, p50, np.nan)
-    p95 = np.where(valid_px, p95, np.nan)
-    sd  = np.where(valid_px, sd,  np.nan)
+    p05 = np.where(valid_px, np.nanpercentile(accumulator, 5, axis=0), np.nan).astype("float32")
+    p50 = np.where(valid_px, np.nanpercentile(accumulator, 50, axis=0), np.nan).astype("float32")
+    p95 = np.where(valid_px, np.nanpercentile(accumulator, 95, axis=0), np.nan).astype("float32")
+    sd = np.where(valid_px, np.nanstd(accumulator, axis=0), np.nan).astype("float32")
+    return {"p05": p05, "p50": p50, "p95": p95, "sd": sd}
 
-    var_agb = float(np.nanmean(np.nanvar(var_agb_acc, axis=0)))
-    var_rsr = float(np.nanmean(np.nanvar(var_rsr_acc, axis=0)))
-    var_cf  = float(np.nanmean(np.nanvar(var_cf_acc,  axis=0)))
-    var_soc = float(np.nanmean(np.nanvar(var_soc_acc, axis=0))) if has_soc else 0.0
 
-    return {
-        "p05": p05, "p50": p50, "p95": p95, "sd": sd,
-        "var_agb": var_agb, "var_rsr": var_rsr, "var_cf": var_cf, "var_soc": var_soc,
-    }
+def _run_sobol_national(
+    agb_flat: np.ndarray,
+    rsr_flat: np.ndarray,
+    soc_ln_mu: np.ndarray | None,
+    soc_ln_sigma: np.ndarray | None,
+    n_samples: int,
+    chunk_size: int,
+    rng: np.random.Generator,
+) -> list[SobolRow]:
+    """Saltelli (2010) global sensitivity indices for national-mean carbon stock.
+
+    Factors: AGB (0), RSR (1), CF (2), SOC (3).
+    Returns a list of dicts with keys 'factor', 'S1', 'ST'.
+    """
+    k = 4
+    has_soc = soc_ln_mu is not None and soc_ln_sigma is not None
+    n_total = len(agb_flat)
+    valid_flat = np.isfinite(agb_flat) & (agb_flat > 0.0)
+    n_valid = int(valid_flat.sum())
+    if n_valid == 0:
+        return [{"factor": name, "S1": 0.0, "ST": 0.0} for name in ("AGB", "RSR", "CF", "SOC")]
+
+    # CF is scalar across pixels — draw once for all samples
+    cf_A = rng.uniform(_CF_LO, _CF_HI, size=n_samples)  # (n_samples,)
+    cf_B = rng.uniform(_CF_LO, _CF_HI, size=n_samples)
+
+    # Accumulators for national sums (shape: n_samples)
+    sum_A = np.zeros(n_samples, dtype="float64")
+    sum_B = np.zeros(n_samples, dtype="float64")
+    sum_Ci = np.zeros((k, n_samples), dtype="float64")  # k C-matrices
+
+    for chunk_start in range(0, n_total, chunk_size):
+        chunk_end = min(chunk_start + chunk_size, n_total)
+        idx = slice(chunk_start, chunk_end)
+        cs = chunk_end - chunk_start
+
+        agb_c = agb_flat[idx].astype("float64")
+        rsr_c = rsr_flat[idx].astype("float64")
+        valid_c = valid_flat[idx]
+        if not valid_c.any():
+            continue
+
+        agb_sd = np.maximum(agb_c * _AGB_CV, 1e-9)
+        rsr_sd = np.maximum(rsr_c * _RSR_CV, 1e-9)
+
+        # Draw A and B matrices: shape (n_samples, cs)
+        agb_A = np.maximum(0.0, rng.normal(agb_c, agb_sd, size=(n_samples, cs)))
+        agb_B = np.maximum(0.0, rng.normal(agb_c, agb_sd, size=(n_samples, cs)))
+        rsr_A = np.maximum(0.0, rng.normal(rsr_c, rsr_sd, size=(n_samples, cs)))
+        rsr_B = np.maximum(0.0, rng.normal(rsr_c, rsr_sd, size=(n_samples, cs)))
+
+        if has_soc:
+            assert soc_ln_mu is not None and soc_ln_sigma is not None
+            mu_c = soc_ln_mu[idx].astype("float64")
+            sigma_c = soc_ln_sigma[idx].astype("float64")
+            soc_A = np.maximum(0.0, np.exp(rng.normal(mu_c, sigma_c, size=(n_samples, cs))))
+            soc_B = np.maximum(0.0, np.exp(rng.normal(mu_c, sigma_c, size=(n_samples, cs))))
+        else:
+            soc_A = np.zeros((n_samples, cs), dtype="float64")
+            soc_B = np.zeros((n_samples, cs), dtype="float64")
+
+        # Model: C = AGB * (1 + RSR) * CF + SOC
+        cf_A_col = cf_A[:, np.newaxis]  # broadcast over pixels
+        cf_B_col = cf_B[:, np.newaxis]
+
+        c_A = agb_A * (1.0 + rsr_A) * cf_A_col + soc_A
+        c_B = agb_B * (1.0 + rsr_B) * cf_B_col + soc_B
+
+        c_A[:, ~valid_c] = 0.0
+        c_B[:, ~valid_c] = 0.0
+        sum_A += c_A.sum(axis=1)
+        sum_B += c_B.sum(axis=1)
+
+        # C_i matrices: factor i comes from A, rest from B
+        # C0 — AGB from A
+        c_C0 = agb_A * (1.0 + rsr_B) * cf_B_col + soc_B
+        c_C0[:, ~valid_c] = 0.0
+        sum_Ci[0] += c_C0.sum(axis=1)
+
+        # C1 — RSR from A
+        c_C1 = agb_B * (1.0 + rsr_A) * cf_B_col + soc_B
+        c_C1[:, ~valid_c] = 0.0
+        sum_Ci[1] += c_C1.sum(axis=1)
+
+        # C2 — CF from A
+        c_C2 = agb_B * (1.0 + rsr_B) * cf_A_col + soc_B
+        c_C2[:, ~valid_c] = 0.0
+        sum_Ci[2] += c_C2.sum(axis=1)
+
+        # C3 — SOC from A
+        c_C3 = agb_B * (1.0 + rsr_B) * cf_B_col + soc_A
+        c_C3[:, ~valid_c] = 0.0
+        sum_Ci[3] += c_C3.sum(axis=1)
+
+    f_A = sum_A / n_valid  # national-mean sequences (n_samples,)
+    f_B = sum_B / n_valid
+    f_Ci = sum_Ci / n_valid  # (k, n_samples)
+
+    # Saltelli (2010) estimators — variance estimated from combined f_A + f_B
+    var_total = float(np.var(np.concatenate([f_A, f_B]), ddof=1))
+    if var_total < 1e-12:
+        return [{"factor": name, "S1": 0.0, "ST": 0.0} for name in ("AGB", "RSR", "CF", "SOC")]
+
+    factor_names = ["AGB", "RSR", "CF", "SOC"]
+    rows: list[SobolRow] = []
+    for i, name in enumerate(factor_names):
+        f_ci = f_Ci[i]
+        # Cross-samples are constructed as B_A^i (factor i from A, others from B),
+        # so use the corresponding Saltelli/Jansen estimators for that orientation.
+        s1 = float(np.clip(np.mean(f_A * (f_ci - f_B)) / var_total, 0.0, 1.0))
+        st = float(np.clip(np.mean((f_B - f_ci) ** 2) / (2.0 * var_total), 0.0, 1.0))
+        rows.append({"factor": name, "S1": round(s1, 4), "ST": round(st, 4)})
+    return rows
 
 
 def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[str, Path]:
@@ -262,8 +324,8 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     stage = "uncertainty"
     LOGGER.info("Running %s", stage)
 
-    n_iter = _N_ITERATIONS
-    chunk_size = config.modeling.npp_chunk_size
+    n_iter = config.soil.mc_iterations
+    chunk_size = config.soil.mc_chunk_size
     rng = np.random.default_rng(config.modeling.random_seed)
 
     # Reference grid
@@ -303,7 +365,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     if soc_path_candidate is not None and Path(soc_path_candidate).exists():
         soc_r = align_raster_to_reference(soc_path_candidate, agb_ref)
         soc_030 = soc_r.data[0]
-        LOGGER.info("SOC loaded: mean=%.2f tC/ha", float(np.nanmean(soc_030)))
+        LOGGER.info("SOC loaded: mean=%.2f tC/ha", _safe_nanmean(soc_030))
 
         q05_path = state.get("soc_q05")
         q95_path = state.get("soc_q95")
@@ -321,66 +383,84 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
                 soc_q95_arr = align_raster_to_reference(q95_cfg, agb_ref).data[0]
 
     # Flatten all inputs
-    agb_flat  = agb_2020.ravel()
-    rsr_flat  = rsr_arr.ravel()
-    soc_flat  = soc_030.ravel()  if soc_030  is not None else None
-    soc_q05_f = soc_q05_arr.ravel() if soc_q05_arr is not None else None
-    soc_q95_f = soc_q95_arr.ravel() if soc_q95_arr is not None else None
+    agb_flat = agb_2020.ravel()
+    rsr_flat = rsr_arr.ravel()
+
+    # Pre-compute lognormal params for SOC (vectorized, avoids pixel-loop inside MC)
+    soc_ln_mu_flat: np.ndarray | None = None
+    soc_ln_sigma_flat: np.ndarray | None = None
+    if soc_030 is not None:
+        soc_mean_f = np.where(
+            np.isfinite(soc_030.ravel()) & (soc_030.ravel() > 0.0), soc_030.ravel(), 1e-6
+        )
+        q05_f = soc_q05_arr.ravel() if soc_q05_arr is not None else None
+        q95_f = soc_q95_arr.ravel() if soc_q95_arr is not None else None
+        soc_ln_mu_flat, soc_ln_sigma_flat = _soc_lognormal_params_vectorized(
+            soc_mean_f, q05_f, q95_f
+        )
 
     n_total = H * W
     p05_flat = np.full(n_total, np.nan, dtype="float32")
     p50_flat = np.full(n_total, np.nan, dtype="float32")
     p95_flat = np.full(n_total, np.nan, dtype="float32")
-    sd_flat  = np.full(n_total, np.nan, dtype="float32")
+    sd_flat = np.full(n_total, np.nan, dtype="float32")
 
-    var_agb_total = 0.0
-    var_rsr_total = 0.0
-    var_cf_total  = 0.0
-    var_soc_total = 0.0
     n_chunks_done = 0
 
     LOGGER.info(
         "Monte Carlo: N=%d iterations, chunk_size=%d, n_pixels=%d, SOC=%s",
-        n_iter, chunk_size, n_total, "included" if soc_030 is not None else "excluded",
+        n_iter,
+        chunk_size,
+        n_total,
+        "included" if soc_030 is not None else "excluded",
     )
 
     for chunk_start in range(0, n_total, chunk_size):
         chunk_end = min(chunk_start + chunk_size, n_total)
         idx = slice(chunk_start, chunk_end)
 
-        agb_c  = agb_flat[idx]
-        rsr_c  = rsr_flat[idx]
-        soc_c  = soc_flat[idx]  if soc_flat  is not None else None
-        q05_c  = soc_q05_f[idx] if soc_q05_f is not None else None
-        q95_c  = soc_q95_f[idx] if soc_q95_f is not None else None
+        agb_c = agb_flat[idx]
+        rsr_c = rsr_flat[idx]
+        mu_c = soc_ln_mu_flat[idx] if soc_ln_mu_flat is not None else None
+        sigma_c = soc_ln_sigma_flat[idx] if soc_ln_sigma_flat is not None else None
 
-        # Only process pixels that have valid AGB
-        valid = np.isfinite(agb_c)
-        if not valid.any():
+        if not np.any(np.isfinite(agb_c)):
             continue
 
-        results = _run_mc_chunk(
-            agb_c, rsr_c, soc_c, q05_c, q95_c, n_iter, rng,
-        )
+        results = _run_mc_chunk(agb_c, rsr_c, mu_c, sigma_c, n_iter, rng)
 
         p05_flat[chunk_start:chunk_end] = results["p05"]
         p50_flat[chunk_start:chunk_end] = results["p50"]
         p95_flat[chunk_start:chunk_end] = results["p95"]
-        sd_flat[chunk_start:chunk_end]  = results["sd"]
-
-        var_agb_total += results["var_agb"]
-        var_rsr_total += results["var_rsr"]
-        var_cf_total  += results["var_cf"]
-        var_soc_total += results["var_soc"]
+        sd_flat[chunk_start:chunk_end] = results["sd"]
         n_chunks_done += 1
 
     LOGGER.info("Monte Carlo complete (%d chunks processed)", n_chunks_done)
+
+    # ------------------------------------------------------------------
+    # Sobol global sensitivity analysis (national-mean carbon stock)
+    # ------------------------------------------------------------------
+    LOGGER.info("Computing Sobol indices (N_base=%d, total evals=%d)...", _N_SOBOL, _N_SOBOL * 6)
+    sobol_rng = np.random.default_rng(config.modeling.random_seed + 1)
+    sobol_rows = _run_sobol_national(
+        agb_flat,
+        rsr_flat,
+        soc_ln_mu_flat,
+        soc_ln_sigma_flat,
+        n_samples=_N_SOBOL,
+        chunk_size=chunk_size,
+        rng=sobol_rng,
+    )
+    LOGGER.info(
+        "Sobol S1: AGB=%.3f RSR=%.3f CF=%.3f SOC=%.3f",
+        *[r["S1"] for r in sobol_rows],
+    )
 
     # Reshape outputs
     p05_arr = p05_flat.reshape(H, W)
     p50_arr = p50_flat.reshape(H, W)
     p95_arr = p95_flat.reshape(H, W)
-    sd_arr  = sd_flat.reshape(H, W)
+    sd_flat.reshape(H, W)
     ci_width = (p95_arr - p05_arr).astype("float32")
 
     # ------------------------------------------------------------------
@@ -412,64 +492,55 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     )
 
     # ------------------------------------------------------------------
-    # Variance decomposition
+    # Write Sobol decomposition CSV
     # ------------------------------------------------------------------
-    var_total = var_agb_total + var_rsr_total + var_cf_total + var_soc_total
-    if var_total > 0.0:
-        frac_agb = var_agb_total / var_total
-        frac_rsr = var_rsr_total / var_total
-        frac_cf  = var_cf_total  / var_total
-        frac_soc = var_soc_total / var_total
-    else:
-        frac_agb = frac_rsr = frac_cf = frac_soc = 0.25
-
-    decomp_rows = [
-        {"factor": "AGB",            "variance_fraction": round(frac_agb, 4)},
-        {"factor": "RSR",            "variance_fraction": round(frac_rsr, 4)},
-        {"factor": "carbon_fraction","variance_fraction": round(frac_cf,  4)},
-        {"factor": "SOC",            "variance_fraction": round(frac_soc, 4)},
-    ]
     decomp_path = context.tables_dir / "uncertainty_decomposition.csv"
-    pd.DataFrame(decomp_rows).to_csv(decomp_path, index=False)
-
-    LOGGER.info(
-        "Variance decomposition: AGB=%.1f%%, RSR=%.1f%%, CF=%.1f%%, SOC=%.1f%%",
-        frac_agb * 100, frac_rsr * 100, frac_cf * 100, frac_soc * 100,
-    )
+    pd.DataFrame(sobol_rows).to_csv(decomp_path, index=False)
 
     # ------------------------------------------------------------------
     # Summary CSV (national means)
     # ------------------------------------------------------------------
-    summary_rows = [{
-        "metric": "P05",  "mean_tCha": float(np.nanmean(p05_arr)),
-    }, {
-        "metric": "P50",  "mean_tCha": float(np.nanmean(p50_arr)),
-    }, {
-        "metric": "P95",  "mean_tCha": float(np.nanmean(p95_arr)),
-    }, {
-        "metric": "CI_width", "mean_tCha": float(np.nanmean(ci_width)),
-    }]
+    summary_rows = [
+        {
+            "metric": "P05",
+            "mean_tCha": _safe_nanmean(p05_arr),
+        },
+        {
+            "metric": "P50",
+            "mean_tCha": _safe_nanmean(p50_arr),
+        },
+        {
+            "metric": "P95",
+            "mean_tCha": _safe_nanmean(p95_arr),
+        },
+        {
+            "metric": "CI_width",
+            "mean_tCha": _safe_nanmean(ci_width),
+        },
+    ]
     summary_path = context.tables_dir / "uncertainty_summary.csv"
     pd.DataFrame(summary_rows).to_csv(summary_path, index=False)
 
     LOGGER.info(
         "Carbon uncertainty: P05=%.1f  P50=%.1f  P95=%.1f  CI_width=%.1f (tC/ha, national mean)",
-        float(np.nanmean(p05_arr)),
-        float(np.nanmean(p50_arr)),
-        float(np.nanmean(p95_arr)),
-        float(np.nanmean(ci_width)),
+        _safe_nanmean(p05_arr),
+        _safe_nanmean(p50_arr),
+        _safe_nanmean(p95_arr),
+        _safe_nanmean(ci_width),
     )
 
     # Maps
     map_p50_path = save_raster_map(
-        p50_arr, agb_ref.profile,
+        p50_arr,
+        agb_ref.profile,
         context.maps_dir / "Carbon_Total_P50_Map.png",
         title="Total Carbon Stock P50 (Bhutan)",
         cmap="YlGn",
         colorbar_label="Carbon (tC/ha)",
     )
     map_ci_path = save_raster_map(
-        ci_width, agb_ref.profile,
+        ci_width,
+        agb_ref.profile,
         context.maps_dir / "Carbon_CI_Width_Map.png",
         title="Carbon Stock CI Width (P95-P05) — Bhutan",
         cmap="OrRd",
@@ -478,21 +549,25 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
 
     # Register artifacts
     for name, path, desc in [
-        ("carbon_p05",     p05_path, "5th-percentile total carbon stock"),
-        ("carbon_p50",     p50_path, "Median total carbon stock"),
-        ("carbon_p95",     p95_path, "95th-percentile total carbon stock"),
-        ("carbon_ci_width",ci_path,  "Confidence interval width (P95-P05)"),
+        ("carbon_p05", p05_path, "5th-percentile total carbon stock"),
+        ("carbon_p50", p50_path, "Median total carbon stock"),
+        ("carbon_p95", p95_path, "95th-percentile total carbon stock"),
+        ("carbon_ci_width", ci_path, "Confidence interval width (P95-P05)"),
     ]:
         context.register_artifact(
-            name=name, path=path, stage=stage,
-            artifact_type="raster", units="tC/ha", description=desc,
+            name=name,
+            path=path,
+            stage=stage,
+            artifact_type="raster",
+            units="tC/ha",
+            description=desc,
         )
     context.register_artifact(
         name="uncertainty_decomp",
         path=decomp_path,
         stage=stage,
         artifact_type="table",
-        description="First-order variance decomposition by input factor.",
+        description="Sobol global sensitivity indices (S1, ST) by input factor.",
     )
     context.register_artifact(
         name="uncertainty_summary",
@@ -516,15 +591,17 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         description="Map of carbon stock CI width.",
     )
 
-    state.update({
-        "carbon_p50":       p50_path,
-        "carbon_p05":       p05_path,
-        "carbon_p95":       p95_path,
-        "uncertainty_decomp": decomp_path,
-    })
+    state.update(
+        {
+            "carbon_p50": p50_path,
+            "carbon_p05": p05_path,
+            "carbon_p95": p95_path,
+            "uncertainty_decomp": decomp_path,
+        }
+    )
     return {
-        "carbon_p50":       p50_path,
-        "carbon_p05":       p05_path,
-        "carbon_p95":       p95_path,
+        "carbon_p50": p50_path,
+        "carbon_p05": p05_path,
+        "carbon_p95": p95_path,
         "uncertainty_decomp": decomp_path,
     }

@@ -81,7 +81,7 @@ def _to_resampling(name: str) -> Resampling:
         raise ValueError(f"Unsupported resampling method: {name}") from error
 
 
-def assert_rasters_aligned(source: "RasterData", reference: "RasterData", label: str = "") -> None:
+def assert_rasters_aligned(source: RasterData, reference: RasterData, label: str = "") -> None:
     """Raise :class:`ValueError` if *source* and *reference* do not share a common grid.
 
     Call this before performing pixel-wise arithmetic (addition, multiplication,
@@ -135,7 +135,10 @@ def open_raster(path: str | Path) -> RasterData:
         if data.ndim == 2:
             data = data[np.newaxis, ...]
         # Cast masked integer rasters before filling so NaN is a valid sentinel.
-        float_data = np.ma.asarray(data, dtype="float32").filled(np.nan)
+        float_data: np.ndarray = np.asarray(
+            np.ma.asarray(data, dtype="float32").filled(np.nan),
+            dtype="float32",
+        )
         profile = dataset.profile.copy()
         profile.update(dtype="float32", count=float_data.shape[0], compress="lzw")
         band_names = [
@@ -313,7 +316,7 @@ def pixel_area_hectares(profile: dict[str, Any]) -> float:
             UserWarning,
             stacklevel=2,
         )
-    return abs(transform.a * transform.e) / 10_000.0
+    return float(abs(float(transform.a) * float(transform.e)) / 10_000.0)
 
 
 def pixel_area_array_hectares(profile: dict[str, Any]) -> np.ndarray:
@@ -351,7 +354,7 @@ def pixel_area_array_hectares(profile: dict[str, Any]) -> np.ndarray:
 
     geod = Geod(ellps="WGS84")
     dx = abs(float(transform.a))
-    dy = abs(float(transform.e))
+    abs(float(transform.e))
 
     row_areas = np.empty(height, dtype="float64")
     for row_idx in range(height):

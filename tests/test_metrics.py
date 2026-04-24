@@ -1,4 +1,5 @@
 """Tests for metrics.py — statistical helper functions."""
+
 from __future__ import annotations
 
 import math
@@ -15,7 +16,6 @@ from forest_carbon.metrics import (
     summarise_cv_rows,
     summarise_predictions,
 )
-
 
 # ---------------------------------------------------------------------------
 # Basic correctness
@@ -123,6 +123,12 @@ def test_summarise_predictions_n_matches_clean_count() -> None:
 
 def test_summarise_predictions_constant_prediction_has_nan_corr_r2() -> None:
     result = summarise_predictions(np.array([1.0, 2.0, 3.0]), np.array([5.0, 5.0, 5.0]))
+    assert math.isnan(result["corr_r2"])
+
+
+def test_summarise_predictions_near_constant_prediction_has_nan_corr_r2() -> None:
+    pred = np.array([5.0, 5.0, 5.0 + np.finfo("float64").eps / 2])
+    result = summarise_predictions(np.array([1.0, 2.0, 3.0]), pred)
     assert math.isnan(result["corr_r2"])
 
 

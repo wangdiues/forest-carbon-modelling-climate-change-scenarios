@@ -1,4 +1,5 @@
 """Tests for vector_utils.py."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -15,7 +16,6 @@ from forest_carbon.vector_utils import (
     normalize_category,
     vector_columns,
 )
-
 
 # ---------------------------------------------------------------------------
 # load_vector

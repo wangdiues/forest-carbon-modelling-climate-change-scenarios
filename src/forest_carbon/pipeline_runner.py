@@ -17,7 +17,6 @@ from pathlib import Path
 from .checks import run_preflight
 from .config import AppConfig
 from .constants import PIPELINE_STAGES
-from .runtime import RunContext, create_run_context
 from .pipelines import (
     agb_projection,
     bgb_estimation,
@@ -31,6 +30,7 @@ from .pipelines import (
     uncertainty,
     validation,
 )
+from .runtime import RunContext, create_run_context
 
 LOGGER = logging.getLogger(__name__)
 
@@ -97,7 +97,9 @@ def normalize_stages(stages: list[str] | None) -> list[str]:
                     "Stage '%s' depends on '%s' which is not in the selected stages. "
                     "The pipeline will proceed but may fail if '%s' outputs are not "
                     "already present on disk from a previous run.",
-                    stage, dep, dep,
+                    stage,
+                    dep,
+                    dep,
                 )
     return stages
 
@@ -141,11 +143,13 @@ def run_pipeline(
 
     context = create_run_context(config)
     state: dict[str, Path] = {}
+    succeeded = False
     try:
         for stage in selected_stages:
             LOGGER.info("Starting stage: %s", stage)
             STAGE_FUNCTIONS[stage](config, context, state)
             LOGGER.info("Completed stage: %s", stage)
+        succeeded = True
     finally:
-        context.finalize()
+        context.finalize(success=succeeded)
     return context

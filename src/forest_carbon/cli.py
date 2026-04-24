@@ -17,6 +17,11 @@ app = typer.Typer(help="Forest carbon modeling CLI.")
 gee_app = typer.Typer(help="Google Earth Engine export commands.")
 app.add_typer(gee_app, name="gee")
 
+DEFAULT_CONFIG_OPTION = typer.Option(Path("config/scenarios.yaml"), "--config")
+STAGE_OPTION = typer.Option(None, "--stage")
+RUN_DIR_OPTION = typer.Option(None, "--run-dir")
+SKIP_PREFLIGHT_OPTION = typer.Option(False, "--skip-preflight")
+
 
 def _print_report(report: CheckReport) -> None:
     for line in report.infos:
@@ -35,8 +40,8 @@ def _load_config(config_path: Path):
 
 @app.command()
 def preflight(
-    config: Path = typer.Option(Path("config/scenarios.yaml"), "--config"),
-    stage: list[str] = typer.Option(None, "--stage"),
+    config: Path = DEFAULT_CONFIG_OPTION,
+    stage: list[str] = STAGE_OPTION,
 ) -> None:
     loaded = _load_config(config)
     report = run_preflight(loaded, stage or None)
@@ -46,7 +51,7 @@ def preflight(
 
 
 @app.command()
-def smoke(config: Path = typer.Option(Path("config/scenarios.yaml"), "--config")) -> None:
+def smoke(config: Path = DEFAULT_CONFIG_OPTION) -> None:
     loaded = _load_config(config)
     report = run_smoke(loaded)
     _print_report(report)
@@ -56,8 +61,8 @@ def smoke(config: Path = typer.Option(Path("config/scenarios.yaml"), "--config")
 
 @app.command()
 def sanity(
-    config: Path = typer.Option(Path("config/scenarios.yaml"), "--config"),
-    run_dir: Path | None = typer.Option(None, "--run-dir"),
+    config: Path = DEFAULT_CONFIG_OPTION,
+    run_dir: Path | None = RUN_DIR_OPTION,
 ) -> None:
     loaded = _load_config(config)
     report = run_sanity(loaded, run_dir=run_dir)
@@ -68,9 +73,9 @@ def sanity(
 
 @app.command()
 def run(
-    config: Path = typer.Option(Path("config/scenarios.yaml"), "--config"),
-    stage: list[str] = typer.Option(None, "--stage"),
-    skip_preflight: bool = typer.Option(False, "--skip-preflight"),
+    config: Path = DEFAULT_CONFIG_OPTION,
+    stage: list[str] = STAGE_OPTION,
+    skip_preflight: bool = SKIP_PREFLIGHT_OPTION,
 ) -> None:
     loaded = _load_config(config)
     context = run_pipeline(loaded, stages=stage or None, skip_preflight=skip_preflight)
@@ -79,7 +84,9 @@ def run(
 
 
 @app.command("download-worldcover")
-def download_worldcover_command(config: Path = typer.Option(Path("config/scenarios.yaml"), "--config")) -> None:
+def download_worldcover_command(
+    config: Path = DEFAULT_CONFIG_OPTION,
+) -> None:
     loaded = _load_config(config)
     downloaded = download_worldcover(loaded)
     for path in downloaded:
@@ -87,7 +94,7 @@ def download_worldcover_command(config: Path = typer.Option(Path("config/scenari
 
 
 @gee_app.command("export-agb-evi")
-def export_agb_evi(config: Path = typer.Option(Path("config/scenarios.yaml"), "--config")) -> None:
+def export_agb_evi(config: Path = DEFAULT_CONFIG_OPTION) -> None:
     loaded = _load_config(config)
     tasks = start_agb_evi_exports(loaded)
     for task in tasks:
@@ -95,7 +102,7 @@ def export_agb_evi(config: Path = typer.Option(Path("config/scenarios.yaml"), "-
 
 
 @gee_app.command("export-npp")
-def export_npp(config: Path = typer.Option(Path("config/scenarios.yaml"), "--config")) -> None:
+def export_npp(config: Path = DEFAULT_CONFIG_OPTION) -> None:
     loaded = _load_config(config)
     tasks = start_npp_exports(loaded)
     for task in tasks:

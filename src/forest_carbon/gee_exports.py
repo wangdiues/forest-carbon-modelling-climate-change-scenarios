@@ -51,14 +51,21 @@ def start_agb_evi_exports(config: AppConfig) -> list[dict[str, str]]:
     )
     scale_factor = 0.0001
     evi_2014 = (
-        evi_collection
-        .filterDate(f"{config.science.base_year}-01-01", f"{config.science.base_year}-12-31")
-        .mean().clip(aoi).multiply(scale_factor)
+        evi_collection.filterDate(
+            f"{config.science.base_year}-01-01", f"{config.science.base_year}-12-31"
+        )
+        .mean()
+        .clip(aoi)
+        .multiply(scale_factor)
     )
     evi_2020 = (
-        evi_collection
-        .filterDate(f"{config.science.projection_base_year}-01-01", f"{config.science.projection_base_year}-12-31")
-        .mean().clip(aoi).multiply(scale_factor)
+        evi_collection.filterDate(
+            f"{config.science.projection_base_year}-01-01",
+            f"{config.science.projection_base_year}-12-31",
+        )
+        .mean()
+        .clip(aoi)
+        .multiply(scale_factor)
     )
 
     def add_time_band(image):
@@ -68,7 +75,11 @@ def start_agb_evi_exports(config: AppConfig) -> list[dict[str, str]]:
 
     evi_with_time = evi_collection.map(add_time_band)
     evi_slope = (
-        evi_with_time.select(["time", "EVI"]).reduce(ee.Reducer.linearFit()).select("scale").multiply(scale_factor).clip(aoi)
+        evi_with_time.select(["time", "EVI"])
+        .reduce(ee.Reducer.linearFit())
+        .select("scale")
+        .multiply(scale_factor)
+        .clip(aoi)
     )
 
     task_specs = [

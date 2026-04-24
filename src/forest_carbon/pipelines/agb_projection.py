@@ -82,10 +82,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     agb_2014_vals = agb_2014.data[0]
     agb_2020_vals = agb_2020.data[0]
     valid_mask = (
-        np.isfinite(agb_diff)
-        & np.isfinite(evi_diff)
-        & (agb_2014_vals > 0)
-        & (agb_2020_vals > 0)
+        np.isfinite(agb_diff) & np.isfinite(evi_diff) & (agb_2014_vals > 0) & (agb_2020_vals > 0)
     )
     n_dropped = int(np.sum(np.isfinite(agb_diff) & np.isfinite(evi_diff)) - np.sum(valid_mask))
     if n_dropped > 0:
@@ -111,8 +108,10 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     LOGGER.info(
         "Model comparison — EVI regression: R²=%.3f RMSE=%.2f t/ha | "
         "naive (no-change): R²=%.3f RMSE=%.2f t/ha",
-        summary["r2"], summary["rmse"],
-        naive_summary["r2"], naive_summary["rmse"],
+        summary["r2"],
+        summary["rmse"],
+        naive_summary["r2"],
+        naive_summary["rmse"],
     )
 
     # Bootstrap 95% CI for the alpha coefficient (500 resamples)
@@ -127,14 +126,17 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     alpha_ci_high = float(np.percentile(boot_alphas, 97.5))
     LOGGER.info(
         "Alpha coefficient: %.4f (95%% bootstrap CI: %.4f – %.4f)",
-        alpha, alpha_ci_low, alpha_ci_high,
+        alpha,
+        alpha_ci_low,
+        alpha_ci_high,
     )
     if alpha_ci_low <= 0 <= alpha_ci_high:
         LOGGER.warning(
             "Alpha 95%% CI [%.3f, %.3f] spans zero — EVI-AGB sensitivity is "
             "not statistically significant at this site.  Projections should be "
             "interpreted with caution; consider using a no-change baseline instead.",
-            alpha_ci_low, alpha_ci_high,
+            alpha_ci_low,
+            alpha_ci_high,
         )
 
     year_delta = config.science.target_year - config.science.projection_base_year
@@ -185,16 +187,20 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         band_names=["AGB_2024_CI_high_t_ha"],
     )
     table_path = context.tables_dir / "alpha_coefficient.csv"
-    pd.DataFrame([{
-        **summary,
-        "alpha": alpha,
-        "alpha_ci_low_95": alpha_ci_low,
-        "alpha_ci_high_95": alpha_ci_high,
-        "naive_r2": naive_summary["r2"],
-        "naive_rmse": naive_summary["rmse"],
-        "n_pixels_clipped_to_zero": n_clipped_low,
-        "n_pixels_clipped_to_800": n_clipped_high,
-    }]).to_csv(table_path, index=False)
+    pd.DataFrame(
+        [
+            {
+                **summary,
+                "alpha": alpha,
+                "alpha_ci_low_95": alpha_ci_low,
+                "alpha_ci_high_95": alpha_ci_high,
+                "naive_r2": naive_summary["r2"],
+                "naive_rmse": naive_summary["rmse"],
+                "n_pixels_clipped_to_zero": n_clipped_low,
+                "n_pixels_clipped_to_800": n_clipped_high,
+            }
+        ]
+    ).to_csv(table_path, index=False)
 
     model_summary_path = context.tables_dir / "agb_evi_regression_summary.txt"
     model_summary_path.write_text(

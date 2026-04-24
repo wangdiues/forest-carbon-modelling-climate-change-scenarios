@@ -147,7 +147,11 @@ def run_sanity(config: AppConfig, run_dir: str | Path | None = None) -> CheckRep
     else:
         report.infos.append("[PASS] Root-to-shoot ratios are within [0, 1]")
 
-    manifest_path = Path(run_dir) / config.project.latest_manifest_name if run_dir else config.latest_manifest_path
+    manifest_path = (
+        Path(run_dir) / config.project.latest_manifest_name
+        if run_dir
+        else config.latest_manifest_path
+    )
     if manifest_path.exists():
         report.infos.append(f"[PASS] Output manifest found at {manifest_path}")
     else:
@@ -175,7 +179,11 @@ def run_preflight(config: AppConfig, stages: list[str] | None = None) -> CheckRe
             [config.vectors.forest_type_column],
         )
         if "agb_projection" not in selected:
-            _require_path(report, "Projected AGB 2024 raster", config.resolve_path(config.rasters.agb_2024_projected))
+            _require_path(
+                report,
+                "Projected AGB 2024 raster",
+                config.resolve_path(config.rasters.agb_2024_projected),
+            )
 
     if "ensemble_agb" in selected:
         _require_path(report, "GEDI table", config.resolve_path(config.tables.gedi_csv))
@@ -189,8 +197,12 @@ def run_preflight(config: AppConfig, stages: list[str] | None = None) -> CheckRe
                 config.columns.gedi.agb_observed,
             ],
         )
-        _require_path(report, "Sentinel NDVI raster", config.resolve_path(config.rasters.sentinel_ndvi))
-        _require_path(report, "Sentinel RedEdge raster", config.resolve_path(config.rasters.sentinel_rededge))
+        _require_path(
+            report, "Sentinel NDVI raster", config.resolve_path(config.rasters.sentinel_ndvi)
+        )
+        _require_path(
+            report, "Sentinel RedEdge raster", config.resolve_path(config.rasters.sentinel_rededge)
+        )
         _require_path(report, "DEM raster", config.resolve_path(config.rasters.dem))
         _require_path(report, "Slope raster", config.resolve_path(config.rasters.slope))
         _require_path(report, "Aspect raster", config.resolve_path(config.rasters.aspect))
@@ -283,10 +295,7 @@ def run_preflight(config: AppConfig, stages: list[str] | None = None) -> CheckRe
         if not cmip6_dir.exists():
             report.errors.append(f"[FAIL] Missing CMIP6 bioclims directory: {cmip6_dir}")
         else:
-            gcm_dirs = [
-                d for d in cmip6_dir.iterdir()
-                if d.is_dir() and d.name != "historical"
-            ]
+            gcm_dirs = [d for d in cmip6_dir.iterdir() if d.is_dir() and d.name != "historical"]
             if not gcm_dirs:
                 report.errors.append(
                     f"[FAIL] No GCM subdirectories found in CMIP6 dir: {cmip6_dir}"

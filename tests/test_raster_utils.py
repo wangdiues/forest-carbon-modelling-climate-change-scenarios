@@ -1,4 +1,5 @@
 """Tests for raster_utils.py."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rasterio
+from rasterio.errors import RasterioIOError
 from rasterio.transform import from_bounds
 
 from forest_carbon.raster_utils import (
@@ -19,8 +21,7 @@ from forest_carbon.raster_utils import (
     sample_rasters,
     write_raster,
 )
-from tests.conftest import TEST_CRS, TEST_SHAPE, TEST_TRANSFORM, make_raster
-
+from tests.conftest import TEST_CRS, TEST_SHAPE, make_raster
 
 # ---------------------------------------------------------------------------
 # open_raster
@@ -56,7 +57,7 @@ def test_open_raster_records_source_path(agb_2014_path: Path) -> None:
 
 
 def test_open_raster_missing_file_raises(tmp_path: Path) -> None:
-    with pytest.raises(Exception):
+    with pytest.raises(RasterioIOError):
         open_raster(tmp_path / "nonexistent.tif")
 
 
@@ -107,7 +108,9 @@ def test_write_raster_roundtrip_band_names(sample_raster_data: RasterData, tmp_p
     assert reopened.band_names == ["my_band"]
 
 
-def test_write_raster_creates_parent_directories(sample_raster_data: RasterData, tmp_path: Path) -> None:
+def test_write_raster_creates_parent_directories(
+    sample_raster_data: RasterData, tmp_path: Path
+) -> None:
     out = tmp_path / "deep" / "nested" / "dir" / "out.tif"
     write_raster(out, sample_raster_data.data, sample_raster_data.profile)
     assert out.exists()
@@ -157,7 +160,9 @@ def test_raster_does_not_match_different_size(raster_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_align_raster_already_aligned_is_noop(sample_raster_data: RasterData, tmp_path: Path) -> None:
+def test_align_raster_already_aligned_is_noop(
+    sample_raster_data: RasterData, tmp_path: Path
+) -> None:
     path = tmp_path / "src.tif"
     write_raster(path, sample_raster_data.data, sample_raster_data.profile)
     aligned = align_raster_to_reference(path, sample_raster_data)
@@ -175,7 +180,9 @@ def test_align_raster_invalid_resampling_raises(raster_dir: Path) -> None:
     large_t = from_bounds(90.0, 27.0, 91.0, 28.0, 20, 20)
     source = open_raster(make_raster(raster_dir / "rs_src.tif", transform=small_t))
     ref = open_raster(
-        make_raster(raster_dir / "rs_ref.tif", data=np.ones((20, 20), dtype="float32"), transform=large_t)
+        make_raster(
+            raster_dir / "rs_ref.tif", data=np.ones((20, 20), dtype="float32"), transform=large_t
+        )
     )
     with pytest.raises(ValueError, match="Unsupported resampling"):
         align_raster_to_reference(source, ref, resampling="nonsense")
@@ -187,14 +194,16 @@ def test_align_raster_invalid_resampling_raises(raster_dir: Path) -> None:
 
 
 def test_pixel_area_hectares_positive(sample_raster_data: RasterData) -> None:
-    area = pixel_area_hectares(sample_raster_data.profile)
+    with pytest.warns(UserWarning, match="CRS is geographic"):
+        area = pixel_area_hectares(sample_raster_data.profile)
     assert area > 0
 
 
 def test_pixel_area_hectares_value(sample_raster_data: RasterData) -> None:
     # 1°×1° split into 10×10 → each pixel = 0.1°×0.1°
     # abs(0.1 * -0.1) / 10000 = 1e-6 ha
-    area = pixel_area_hectares(sample_raster_data.profile)
+    with pytest.warns(UserWarning, match="CRS is geographic"):
+        area = pixel_area_hectares(sample_raster_data.profile)
     assert pytest.approx(area, rel=1e-5) == 1e-6
 
 
@@ -225,15 +234,19 @@ def test_pixel_area_array_hectares_geographic_varies_by_row(sample_raster_data: 
 
 def test_pixel_area_array_hectares_projected_uniform(tmp_path: Path) -> None:
     """For a projected CRS (metres), every pixel should have the same area."""
-    import rasterio
     from rasterio.crs import CRS
     from rasterio.transform import from_bounds
 
     proj_crs = CRS.from_epsg(32646)  # UTM zone 46N (covers Bhutan)
     transform = from_bounds(400_000, 2_900_000, 500_000, 3_000_000, 10, 10)
     profile = {
-        "driver": "GTiff", "dtype": "float32", "width": 10, "height": 10,
-        "count": 1, "crs": proj_crs, "transform": transform,
+        "driver": "GTiff",
+        "dtype": "float32",
+        "width": 10,
+        "height": 10,
+        "count": 1,
+        "crs": proj_crs,
+        "transform": transform,
         "nodata": float("nan"),
     }
     area = pixel_area_array_hectares(profile)
@@ -246,7 +259,6 @@ def test_pixel_area_array_hectares_projected_uniform(tmp_path: Path) -> None:
 
 
 def test_sample_rasters_returns_correct_columns(agb_2014_path: Path, nfi_csv: Path) -> None:
-    import pandas as pd
     from forest_carbon.vector_utils import load_points_table
 
     points = load_points_table(nfi_csv, longitude_column="longitude", latitude_column="latitude")
@@ -276,7 +288,9 @@ def test_assert_rasters_aligned_raises_for_mismatched_size(raster_dir: Path) -> 
     large_t = from_bounds(90.0, 27.0, 91.0, 28.0, 20, 20)
     small = open_raster(make_raster(raster_dir / "sm.tif", transform=small_t))
     large = open_raster(
-        make_raster(raster_dir / "lg.tif", data=np.ones((20, 20), dtype="float32"), transform=large_t)
+        make_raster(
+            raster_dir / "lg.tif", data=np.ones((20, 20), dtype="float32"), transform=large_t
+        )
     )
     with pytest.raises(ValueError, match="not aligned"):
         assert_rasters_aligned(small, large)
@@ -287,7 +301,9 @@ def test_assert_rasters_aligned_includes_label_in_error(raster_dir: Path) -> Non
     large_t = from_bounds(90.0, 27.0, 91.0, 28.0, 20, 20)
     small = open_raster(make_raster(raster_dir / "a.tif", transform=small_t))
     large = open_raster(
-        make_raster(raster_dir / "b.tif", data=np.ones((20, 20), dtype="float32"), transform=large_t)
+        make_raster(
+            raster_dir / "b.tif", data=np.ones((20, 20), dtype="float32"), transform=large_t
+        )
     )
     with pytest.raises(ValueError, match="my_label"):
         assert_rasters_aligned(small, large, label="my_label")
@@ -297,7 +313,9 @@ def test_sample_rasters_uniform_raster_gives_same_value(raster_dir: Path, nfi_cs
     """Sampling a uniform raster should return the same value at every point."""
     from forest_carbon.vector_utils import load_points_table
 
-    uniform_path = make_raster(raster_dir / "uni.tif", data=np.full(TEST_SHAPE, 99.0, dtype="float32"))
+    uniform_path = make_raster(
+        raster_dir / "uni.tif", data=np.full(TEST_SHAPE, 99.0, dtype="float32")
+    )
     points = load_points_table(nfi_csv, longitude_column="longitude", latitude_column="latitude")
     result = sample_rasters({"val": uniform_path}, points)
     vals = result["val"].dropna()

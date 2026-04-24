@@ -1,4 +1,5 @@
 """Tests for manifest.py — ManifestWriter artifact tracking."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -30,7 +31,13 @@ def test_manifest_writer_entries_in_csv(tmp_path: Path) -> None:
     writer = _writer(tmp_path)
     path = tmp_path / "out.tif"
     path.write_bytes(b"")
-    writer.add(stage="test_stage", artifact_name="my_raster", artifact_type="raster", path=path, units="t/ha")
+    writer.add(
+        stage="test_stage",
+        artifact_name="my_raster",
+        artifact_type="raster",
+        path=path,
+        units="t/ha",
+    )
     writer.write()
     df = pd.read_csv(writer.manifest_path)
     assert len(df) == 1

@@ -1,10 +1,10 @@
 """Integration tests for pipelines/agb_projection.py."""
+
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from forest_carbon.config import AppConfig
 from forest_carbon.pipelines.agb_projection import run

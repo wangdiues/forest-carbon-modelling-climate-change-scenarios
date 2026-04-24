@@ -41,12 +41,14 @@ from ..plots import save_scatter_plot
 from ..raster_utils import sample_rasters
 from ..runtime import RunContext
 from ..vector_utils import load_points_table
-from .common import first_existing_path, state_or_config_path
+from .common import first_existing_path
 
 LOGGER = logging.getLogger(__name__)
 
 
-def _metric_row(pool: str, stratum: str, observed: pd.Series, predicted: pd.Series) -> dict[str, float | str]:
+def _metric_row(
+    pool: str, stratum: str, observed: pd.Series, predicted: pd.Series
+) -> dict[str, float | str]:
     return {
         "Pool": pool,
         "Forest_Type": stratum,
@@ -196,15 +198,17 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
                 pred = band_subset[pred_col].reindex(obs.index)
                 if len(obs) < 2:
                     continue
-                elev_rows.append({
-                    "Pool": pool,
-                    "Elevation_Band": label,
-                    "n_plots": int(len(obs)),
-                    "R2": coefficient_of_determination(obs.to_numpy(), pred.to_numpy()),
-                    "RMSE": rmse(obs.to_numpy(), pred.to_numpy()),
-                    "MAE": mae(obs.to_numpy(), pred.to_numpy()),
-                    "MBE": mbe(obs.to_numpy(), pred.to_numpy()),
-                })
+                elev_rows.append(
+                    {
+                        "Pool": pool,
+                        "Elevation_Band": label,
+                        "n_plots": int(len(obs)),
+                        "R2": coefficient_of_determination(obs.to_numpy(), pred.to_numpy()),
+                        "RMSE": rmse(obs.to_numpy(), pred.to_numpy()),
+                        "MAE": mae(obs.to_numpy(), pred.to_numpy()),
+                        "MBE": mbe(obs.to_numpy(), pred.to_numpy()),
+                    }
+                )
         if elev_rows:
             elev_df = pd.DataFrame(elev_rows)
             elev_summary_path = context.tables_dir / "validation_by_elevation_band.csv"
@@ -244,12 +248,14 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         ("bgb_validation_scatter", bgb_plot, "figure", "BGB predicted vs observed scatter plot."),
     ]
     if elev_summary_path is not None:
-        artifact_list.append((
-            "validation_by_elevation_band",
-            elev_summary_path,
-            "table",
-            "Validation metrics stratified by elevation band.",
-        ))
+        artifact_list.append(
+            (
+                "validation_by_elevation_band",
+                elev_summary_path,
+                "table",
+                "Validation metrics stratified by elevation band.",
+            )
+        )
     for name, path, artifact_type, description in artifact_list:
         context.register_artifact(
             name=name,

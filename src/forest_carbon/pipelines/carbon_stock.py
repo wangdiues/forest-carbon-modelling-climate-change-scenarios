@@ -31,7 +31,12 @@ import pandas as pd
 
 from ..config import AppConfig
 from ..plots import save_raster_map
-from ..raster_utils import align_raster_to_reference, open_raster, pixel_area_array_hectares, write_raster
+from ..raster_utils import (
+    align_raster_to_reference,
+    open_raster,
+    pixel_area_array_hectares,
+    write_raster,
+)
 from ..runtime import RunContext
 from .bgb_estimation import _ratio_raster
 from .common import first_existing_path, state_or_config_path
@@ -141,7 +146,9 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         if agb_proj_path and Path(agb_proj_path).exists():
             agb_proj = align_raster_to_reference(agb_proj_path, agb_2024)
             delta_esa = (agb_proj.data[0] - esa_2020).astype("float32")
-            agb_2024_arr = np.clip(ensemble_arr + delta_esa * median_corr, 0.0, None).astype("float32")
+            agb_2024_arr = np.clip(ensemble_arr + delta_esa * median_corr, 0.0, None).astype(
+                "float32"
+            )
         else:
             agb_2024_arr = ensemble_arr  # fallback: no projection available
 
@@ -150,8 +157,10 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
             "AGB means: ESA_2014=%.1f → GEDI_2014=%.1f t/ha | "
             "ESA_2020=%.1f → GEDI_2020=%.1f t/ha | GEDI_2024=%.1f t/ha",
             median_corr,
-            float(np.nanmean(agb_2014_raw.data[0])), float(np.nanmean(agb_2014_arr)),
-            float(np.nanmean(esa_2020)), float(np.nanmean(agb_2020_arr)),
+            float(np.nanmean(agb_2014_raw.data[0])),
+            float(np.nanmean(agb_2014_arr)),
+            float(np.nanmean(esa_2020)),
+            float(np.nanmean(agb_2020_arr)),
             float(np.nanmean(agb_2024_arr)),
         )
     else:
@@ -245,7 +254,10 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     LOGGER.info(
         "National carbon stock (RS area=%.3f Mha, NFI area=%.3f Mha): "
         "RS-total=%.1f MtC | NFI-area-scaled=%.1f MtC (2020)",
-        rs_forest_area_Mha, nfi_area, totals_c[1], _nfi_scaled(totals_c[1]),
+        rs_forest_area_Mha,
+        nfi_area,
+        totals_c[1],
+        _nfi_scaled(totals_c[1]),
     )
 
     summary = pd.DataFrame(
@@ -277,14 +289,16 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
             band_mask = np.isfinite(elevation) & (elevation >= lo) & (elevation < hi)
             for year, carb in zip(
                 [config.science.base_year, 2020, config.science.target_year],
-                [carbon_2014, carbon_2020, carbon_2024],
+                [carbon_2014, carbon_2020, carbon_2024], strict=False,
             ):
                 masked = np.where(band_mask, carb[0], np.nan)
-                elev_rows.append({
-                    "Elevation_Band": label,
-                    "Year": year,
-                    "Total_Carbon_Stock_MtC": float(np.nansum(masked * pixel_area_ha) / 1e6),
-                })
+                elev_rows.append(
+                    {
+                        "Elevation_Band": label,
+                        "Year": year,
+                        "Total_Carbon_Stock_MtC": float(np.nansum(masked * pixel_area_ha) / 1e6),
+                    }
+                )
         elev_df = pd.DataFrame(elev_rows)
         elev_path = context.tables_dir / "carbon_by_elevation_band.csv"
         elev_df.to_csv(elev_path, index=False)
@@ -318,7 +332,12 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     )
 
     for name, path, units, description in (
-        ("bgb_2024_final", bgb_2024_path, "t/ha", "BGB raster recalculated to match the final AGB grid."),
+        (
+            "bgb_2024_final",
+            bgb_2024_path,
+            "t/ha",
+            "BGB raster recalculated to match the final AGB grid.",
+        ),
         ("carbon_2014", carbon_2014_path, "tC/ha,tCO2/ha", "Carbon and CO2 raster stack for 2014."),
         ("carbon_2020", carbon_2020_path, "tC/ha,tCO2/ha", "Carbon and CO2 raster stack for 2020."),
         ("carbon_2024", carbon_2024_path, "tC/ha,tCO2/ha", "Carbon and CO2 raster stack for 2024."),

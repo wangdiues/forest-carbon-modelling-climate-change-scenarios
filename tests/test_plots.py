@@ -1,16 +1,14 @@
 """Tests for plots.py — raster maps, scatter plots, and line plots."""
+
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from forest_carbon.plots import save_line_plot, save_raster_map, save_scatter_plot
-from forest_carbon.raster_utils import RasterData
-from tests.conftest import TEST_SHAPE, TEST_TRANSFORM, TEST_CRS
-
+from tests.conftest import TEST_CRS, TEST_SHAPE, TEST_TRANSFORM
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -66,29 +66,36 @@ LOGGER = logging.getLogger(__name__)
 
 # Layer name → (depth_m, soc_filename_stem, bdod_filename_stem)
 _LAYERS: list[tuple[str, float, str, str]] = [
-    ("0-5cm",    0.05, "soc_0-5cm_mean.tif",    "bdod_0-5cm_mean.tif"),
-    ("5-15cm",   0.10, "soc_5-15cm_mean.tif",   "bdod_5-15cm_mean.tif"),
-    ("15-30cm",  0.15, "soc_15-30cm_mean.tif",  "bdod_15-30cm_mean.tif"),
-    ("30-60cm",  0.30, "soc_30-60cm_mean.tif",  "bdod_30-60cm_mean.tif"),
+    ("0-5cm", 0.05, "soc_0-5cm_mean.tif", "bdod_0-5cm_mean.tif"),
+    ("5-15cm", 0.10, "soc_5-15cm_mean.tif", "bdod_5-15cm_mean.tif"),
+    ("15-30cm", 0.15, "soc_15-30cm_mean.tif", "bdod_15-30cm_mean.tif"),
+    ("30-60cm", 0.30, "soc_30-60cm_mean.tif", "bdod_30-60cm_mean.tif"),
     ("60-100cm", 0.40, "soc_60-100cm_mean.tif", "bdod_60-100cm_mean.tif"),
-    ("100-200cm",1.00, "soc_100-200cm_mean.tif","bdod_100-200cm_mean.tif"),
+    ("100-200cm", 1.00, "soc_100-200cm_mean.tif", "bdod_100-200cm_mean.tif"),
 ]
 
 _ELEV_BANDS = [
-    ("<1000 m",    -np.inf,  1000.0),
-    ("1000-2000 m", 1000.0,  2000.0),
-    ("2000-3000 m", 2000.0,  3000.0),
-    ("3000-4000 m", 3000.0,  4000.0),
-    (">4000 m",    4000.0,   np.inf),
+    ("<1000 m", -np.inf, 1000.0),
+    ("1000-2000 m", 1000.0, 2000.0),
+    ("2000-3000 m", 2000.0, 3000.0),
+    ("3000-4000 m", 3000.0, 4000.0),
+    (">4000 m", 4000.0, np.inf),
 ]
 
 
-def _load_layer_stock(soc_path: Path, bdod_path: Path, depth_m: float,
-                      reference) -> np.ndarray:
+def _safe_nanmean(values: np.ndarray) -> float:
+    """Return ``nan`` for all-NaN arrays without emitting RuntimeWarning."""
+    finite = np.isfinite(values)
+    if not finite.any():
+        return float("nan")
+    return float(np.nanmean(values))
+
+
+def _load_layer_stock(soc_path: Path, bdod_path: Path, depth_m: float, reference) -> np.ndarray:
     """Return SOC stock in tC/ha for one depth layer."""
     soc_r = align_raster_to_reference(soc_path, reference)
     bdod_r = align_raster_to_reference(bdod_path, reference)
-    soc = soc_r.data[0]    # dg/kg
+    soc = soc_r.data[0]  # dg/kg
     bdod = bdod_r.data[0]  # cg/cm³
     # kg/m² = soc_dg_kg × bdod_cg_cm3 × depth_m / 1000
     stock_kg_m2 = np.where(
@@ -150,7 +157,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     bdod_dir = config.resolve_path(config.soil.bdod_dir)
 
     # Compute per-layer stocks aligned to reference
-    layer_stocks: list[np.ndarray] = []
+    layer_stocks: list[np.ndarray | None] = []
     for layer_name, depth_m, soc_fname, bdod_fname in _LAYERS:
         soc_path = soc_dir / soc_fname
         bdod_path = bdod_dir / bdod_fname
@@ -164,11 +171,14 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
             continue
         stock = _load_layer_stock(soc_path, bdod_path, depth_m, agb_ref)
         layer_stocks.append(stock)
-        LOGGER.info("Layer %s: mean SOC stock = %.2f tC/ha", layer_name,
-                    float(np.nanmean(stock)))
+        LOGGER.info("Layer %s: mean SOC stock = %.2f tC/ha", layer_name, _safe_nanmean(stock))
 
     def _sum_layers(indices: list[int]) -> np.ndarray:
-        arrays = [layer_stocks[i] for i in indices if layer_stocks[i] is not None]
+        arrays: list[np.ndarray] = []
+        for index in indices:
+            layer = layer_stocks[index]
+            if layer is not None:
+                arrays.append(layer)
         if not arrays:
             return np.full((agb_ref.height, agb_ref.width), np.nan, dtype="float32")
         total = np.zeros((agb_ref.height, agb_ref.width), dtype="float64")
@@ -180,7 +190,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         result = np.where(count > 0, total, np.nan).astype("float32")
         return result
 
-    soc_030 = _sum_layers([0, 1, 2])         # 0–30 cm
+    soc_030 = _sum_layers([0, 1, 2])  # 0–30 cm
     soc_0100 = _sum_layers([0, 1, 2, 3, 4])  # 0–100 cm
 
     # OCS direct product (hg/m² × 1.0 = tC/ha) — authoritative 0-30 cm stock.
@@ -188,14 +198,17 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     # downloaded SoilGrids concentration files; the pre-integrated OCS product is
     # the validated reference used for national reporting.
     ocs_mean_path = config.resolve_path(config.soil.ocs_0_30_mean)
-    ocs_q05_path  = config.resolve_path(config.soil.ocs_0_30_q05)
-    ocs_q95_path  = config.resolve_path(config.soil.ocs_0_30_q95)
+    ocs_q05_path = config.resolve_path(config.soil.ocs_0_30_q05)
+    ocs_q95_path = config.resolve_path(config.soil.ocs_0_30_q95)
 
     if ocs_mean_path.exists():
         ocs_r = align_raster_to_reference(ocs_mean_path, agb_ref)
         ocs_tCha = (ocs_r.data[0] * 1.0).astype("float32")
-        LOGGER.info("OCS direct product 0-30cm: mean = %.2f tC/ha (layer sum = %.2f tC/ha)",
-                    float(np.nanmean(ocs_tCha)), float(np.nanmean(soc_030)))
+        LOGGER.info(
+            "OCS direct product 0-30cm: mean = %.2f tC/ha (layer sum = %.2f tC/ha)",
+            _safe_nanmean(ocs_tCha),
+            _safe_nanmean(soc_030),
+        )
         # Use the direct OCS product as the primary 0-30cm output
         soc_030 = ocs_tCha
     else:
@@ -213,17 +226,23 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         px_ha_approx = (res_deg * 111320) ** 2 * np.cos(np.radians(27.5)) / 10000
         area_forest_Mha = float(valid_f.sum() * px_ha_approx / 1e6)
         total_forest_MtC = float(ocs_forest[valid_f].sum() * px_ha_approx / 1e6)
-        mean_soc_tCha = float(np.nanmean(ocs_forest[valid_f]))
+        mean_soc_tCha = _safe_nanmean(ocs_forest[valid_f])
         nfi_area = config.science.nfi_forest_area_mha
         nfi_scaled_MtC = mean_soc_tCha * nfi_area
         LOGGER.info(
             "OCS forest-only 0-30cm: mean=%.1f tC/ha, RS area=%.3f Mha, RS total=%.1f MtC | "
             "NFI-area-scaled total=%.1f MtC (NFI area=%.3f Mha) [NFI ref: 182.33 MtC]",
-            mean_soc_tCha, area_forest_Mha, total_forest_MtC, nfi_scaled_MtC, nfi_area,
+            mean_soc_tCha,
+            area_forest_Mha,
+            total_forest_MtC,
+            nfi_scaled_MtC,
+            nfi_area,
         )
     else:
-        LOGGER.info("Forest-masked OCS raster not found, skipping forest-only SOC total: %s",
-                    ocs_forest_path)
+        LOGGER.info(
+            "Forest-masked OCS raster not found, skipping forest-only SOC total: %s",
+            ocs_forest_path,
+        )
 
     if ocs_q05_path.exists():
         q05_r = align_raster_to_reference(ocs_q05_path, agb_ref)
@@ -275,20 +294,24 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
             band_mask = (elev >= elev_lo) & (elev < elev_hi) & np.isfinite(soc_030)
             vals = soc_030[band_mask]
             if vals.size == 0:
-                elev_rows.append({
-                    "elevation_band": band_label,
-                    "n_pixels": 0,
-                    "mean_SOC_030_tCha": np.nan,
-                    "mean_SOC_0100_tCha": np.nan,
-                })
+                elev_rows.append(
+                    {
+                        "elevation_band": band_label,
+                        "n_pixels": 0,
+                        "mean_SOC_030_tCha": np.nan,
+                        "mean_SOC_0100_tCha": np.nan,
+                    }
+                )
                 continue
             vals_100 = soc_0100[band_mask]
-            elev_rows.append({
-                "elevation_band": band_label,
-                "n_pixels": int(vals.size),
-                "mean_SOC_030_tCha": float(np.nanmean(vals)),
-                "mean_SOC_0100_tCha": float(np.nanmean(vals_100)),
-            })
+            elev_rows.append(
+                {
+                    "elevation_band": band_label,
+                    "n_pixels": int(vals.size),
+                    "mean_SOC_030_tCha": _safe_nanmean(vals),
+                    "mean_SOC_0100_tCha": _safe_nanmean(vals_100),
+                }
+            )
     else:
         LOGGER.warning("DEM not found, skipping elevation stratification: %s", dem_path)
 
@@ -305,20 +328,24 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
                 mask = (ftype_raster == idx) & np.isfinite(soc_030)
                 vals = soc_030[mask]
                 if vals.size == 0:
-                    ft_rows.append({
-                        "forest_type": cat,
-                        "n_pixels": 0,
-                        "mean_SOC_030_tCha": np.nan,
-                        "mean_SOC_0100_tCha": np.nan,
-                    })
+                    ft_rows.append(
+                        {
+                            "forest_type": cat,
+                            "n_pixels": 0,
+                            "mean_SOC_030_tCha": np.nan,
+                            "mean_SOC_0100_tCha": np.nan,
+                        }
+                    )
                     continue
                 vals_100 = soc_0100[mask]
-                ft_rows.append({
-                    "forest_type": cat,
-                    "n_pixels": int(vals.size),
-                    "mean_SOC_030_tCha": float(np.nanmean(vals)),
-                    "mean_SOC_0100_tCha": float(np.nanmean(vals_100)),
-                })
+                ft_rows.append(
+                    {
+                        "forest_type": cat,
+                        "n_pixels": int(vals.size),
+                        "mean_SOC_030_tCha": _safe_nanmean(vals),
+                        "mean_SOC_0100_tCha": _safe_nanmean(vals_100),
+                    }
+                )
         except Exception as exc:
             LOGGER.warning("Forest type stratification failed: %s", exc)
     else:
@@ -347,14 +374,18 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
 
     # Register artifacts
     for name, path, desc, units in [
-        ("soc_0_30",  soc_030_path,     "SOC 0-30 cm raster",  "tC/ha"),
-        ("soc_0_100", soc_0100_path,    "SOC 0-100 cm raster", "tC/ha"),
-        ("soc_q05",   soc_q05_path_out, "SOC Q05 uncertainty raster", "tC/ha"),
-        ("soc_q95",   soc_q95_path_out, "SOC Q95 uncertainty raster", "tC/ha"),
+        ("soc_0_30", soc_030_path, "SOC 0-30 cm raster", "tC/ha"),
+        ("soc_0_100", soc_0100_path, "SOC 0-100 cm raster", "tC/ha"),
+        ("soc_q05", soc_q05_path_out, "SOC Q05 uncertainty raster", "tC/ha"),
+        ("soc_q95", soc_q95_path_out, "SOC Q95 uncertainty raster", "tC/ha"),
     ]:
         context.register_artifact(
-            name=name, path=path, stage=stage,
-            artifact_type="raster", units=units, description=desc,
+            name=name,
+            path=path,
+            stage=stage,
+            artifact_type="raster",
+            units=units,
+            description=desc,
         )
     context.register_artifact(
         name="soc_summary_by_elevation",
@@ -387,16 +418,18 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
 
     LOGGER.info(
         "SOC modeling complete. 0-30cm mean=%.2f tC/ha; 0-100cm mean=%.2f tC/ha",
-        float(np.nanmean(soc_030)),
-        float(np.nanmean(soc_0100)),
+        _safe_nanmean(soc_030),
+        _safe_nanmean(soc_0100),
     )
 
-    state.update({
-        "soc_0_30": soc_030_path,
-        "soc_0_100": soc_0100_path,
-        "soc_q05": soc_q05_path_out,
-        "soc_q95": soc_q95_path_out,
-    })
+    state.update(
+        {
+            "soc_0_30": soc_030_path,
+            "soc_0_100": soc_0100_path,
+            "soc_q05": soc_q05_path_out,
+            "soc_q95": soc_q95_path_out,
+        }
+    )
     return {
         "soc_0_30": soc_030_path,
         "soc_0_100": soc_0100_path,

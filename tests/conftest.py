@@ -4,6 +4,7 @@ Provides reusable synthetic datasets (10×10 pixel GeoTIFFs, minimal CSV
 tables, simple shapefiles) so that unit and integration tests can run without
 any real remote-sensing data on disk.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -284,7 +285,9 @@ def minimal_config(
 
     # bgb_estimation preflight requires projected AGB when agb_projection not in stages
     outputs.mkdir(parents=True, exist_ok=True)
-    make_raster(outputs / "AGB_2024_projected_500m.tif", data=np.full(TEST_SHAPE, 120.0, dtype="float32"))
+    make_raster(
+        outputs / "AGB_2024_projected_500m.tif", data=np.full(TEST_SHAPE, 120.0, dtype="float32")
+    )
 
     raster_d = raster_dir
 

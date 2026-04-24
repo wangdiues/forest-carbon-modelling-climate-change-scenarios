@@ -1,13 +1,10 @@
 """Tests for config.py — configuration loading and path resolution."""
+
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path
 
-import pytest
-
 from forest_carbon.config import AppConfig, ScienceSettings, load_config
-
 
 # ---------------------------------------------------------------------------
 # load_config
@@ -18,6 +15,7 @@ def test_load_config_resolves_repo_root() -> None:
     config = load_config(Path("config/scenarios.yaml"))
     assert config.repo_root.name == "forest_carbon_modelling_climate_change_scenarios"
     assert config.resolve_path(config.rasters.agb_2014).is_absolute()
+    assert config.project.version_outputs is False
 
 
 def test_expected_npp_paths_cover_2014_to_2024() -> None:
@@ -31,10 +29,7 @@ def test_expected_npp_paths_cover_2014_to_2024() -> None:
 def test_load_config_normalizes_unquoted_cmip_periods(tmp_path: Path) -> None:
     config_path = tmp_path / "scenarios.yaml"
     config_path.write_text(
-        "cmip:\n"
-        "  gcm_periods:\n"
-        "    - 2021_2050\n"
-        "    - 2051_2080\n",
+        "cmip:\n  gcm_periods:\n    - 2021_2050\n    - 2051_2080\n",
         encoding="utf-8",
     )
 

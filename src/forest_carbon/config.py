@@ -9,8 +9,6 @@ from typing import Any
 
 import yaml
 
-from .constants import DEFAULT_NPP_YEARS
-
 
 @dataclass(slots=True)
 class ProjectSettings:
@@ -64,13 +62,24 @@ class VectorInputs:
     forest_type: str = "data/shapefiles/LandCover/Forest_types/ForestTypeMap.shp"
     forest_type_column: str = "ForTyp"
     forest_mask_column: str = "ForTyp"
-    forest_mask_values: list[str] = field(default_factory=lambda: [
-        "Blue Pine Forest", "Chirpine Forest", "Cool Broadleaved Forest",
-        "Dry Alpine Scrub", "Evergreen Oak Forest", "Fir Forest",
-        "Hemlock Forest", "Juniper Rhododendron Scrub",
-        "Spruce Forest", "Subtropical Forest", "Warm Broadleaved Forest",
-    ])
-    worldcover: str = "data/rasters/LandCover/ESA_WorldCover_2021/ESA_WorldCover_2021_Bhutan_mosaic.tif"
+    forest_mask_values: list[str] = field(
+        default_factory=lambda: [
+            "Blue Pine Forest",
+            "Chirpine Forest",
+            "Cool Broadleaved Forest",
+            "Dry Alpine Scrub",
+            "Evergreen Oak Forest",
+            "Fir Forest",
+            "Hemlock Forest",
+            "Juniper Rhododendron Scrub",
+            "Spruce Forest",
+            "Subtropical Forest",
+            "Warm Broadleaved Forest",
+        ]
+    )
+    worldcover: str = (
+        "data/rasters/LandCover/ESA_WorldCover_2021/ESA_WorldCover_2021_Bhutan_mosaic.tif"
+    )
 
 
 @dataclass(slots=True)
@@ -110,6 +119,8 @@ class ScienceSettings:
     base_year: int = 2014
     projection_base_year: int = 2020
     target_year: int = 2024
+    npp_start_year: int = 2014
+    npp_end_year: int = 2024
     nfi_forest_area_mha: float = 2.677  # Bhutan NFI Vol.II 2023: 523.87 MtC / 195.73 tC/ha
     root_shoot_ratios: dict[str, float] = field(
         default_factory=lambda: {
@@ -137,6 +148,7 @@ class ModelingSettings:
     cv_folds: int = 10
     n_estimators: int = 500
     max_features: int = 3
+    rf_prediction_chunk_size: int = 250_000
     ensemble_reference_r2: float = 0.75
     npp_significance_level: float = 0.05
     npp_min_observations: int = 4
@@ -152,12 +164,8 @@ class ModelingSettings:
 class CMIPSettings:
     cmip6_dir: str = "data/rasters/CMIP6_Bioclims"
     historical_subdir: str = "historical/1986_2015/historical"
-    gcm_periods: list[str] = field(
-        default_factory=lambda: ["2021_2050", "2051_2080", "2071_2100"]
-    )
-    ssps: list[str] = field(
-        default_factory=lambda: ["ssp126", "ssp245", "ssp585"]
-    )
+    gcm_periods: list[str] = field(default_factory=lambda: ["2021_2050", "2051_2080", "2071_2100"])
+    ssps: list[str] = field(default_factory=lambda: ["ssp126", "ssp245", "ssp585"])
     n_bioclim_vars: int = 19
 
 
@@ -166,7 +174,9 @@ class SoilSettings:
     soc_dir: str = "data/rasters/Soil/SoilGrids_SOC"
     bdod_dir: str = "data/rasters/Soil/BulkDensity"
     ocs_0_30_mean: str = "data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_mean.tif"
-    ocs_0_30_forest_masked: str = "data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_mean_forest_masked.tif"
+    ocs_0_30_forest_masked: str = (
+        "data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_mean_forest_masked.tif"
+    )
     ocs_0_30_q05: str = "data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_Q0.05.tif"
     ocs_0_30_q95: str = "data/rasters/Soil/SoilGrids_Depths/ocs_0-30cm_Q0.95.tif"
     clay_dir: str = "data/rasters/Soil/Texture"
@@ -176,6 +186,7 @@ class SoilSettings:
     litter_tCha: float = 7.37
     deadwood_tCha: float = 3.16
     mc_iterations: int = 1000
+    mc_chunk_size: int = 25_000
 
 
 @dataclass(slots=True)
@@ -229,7 +240,8 @@ class AppConfig:
 
     def expected_npp_paths(self) -> list[Path]:
         npp_dir = self.resolve_path(self.rasters.npp_dir)
-        return [npp_dir / self.rasters.npp_pattern.format(year=year) for year in DEFAULT_NPP_YEARS]
+        years = range(self.science.npp_start_year, self.science.npp_end_year + 1)
+        return [npp_dir / self.rasters.npp_pattern.format(year=year) for year in years]
 
 
 def _replace_fields(instance: Any, values: dict[str, Any] | None, label: str = "") -> Any:

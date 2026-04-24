@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -62,7 +62,7 @@ class ManifestWriter:
     ) -> None:
         entry = ManifestEntry(
             run_id=self.run_id,
-            created_at_utc=datetime.now(timezone.utc).isoformat(),
+            created_at_utc=datetime.now(UTC).isoformat(),
             git_hash=self.git_hash,
             stage=stage,
             artifact_name=artifact_name,
@@ -73,12 +73,12 @@ class ManifestWriter:
         )
         self.entries.append(entry)
 
-    def write(self) -> Path:
+    def write(self, *, write_latest: bool = True) -> Path:
         self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
         rows = [dataclasses.asdict(entry) for entry in self.entries]
         frame = pd.DataFrame(rows)
         frame.to_csv(self.manifest_path, index=False)
-        if self.latest_manifest_path is not None:
+        if write_latest and self.latest_manifest_path is not None:
             self.latest_manifest_path.parent.mkdir(parents=True, exist_ok=True)
             frame.to_csv(self.latest_manifest_path, index=False)
         return self.manifest_path

@@ -1,4 +1,5 @@
 """Integration tests for pipelines/npp_trends.py."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,10 +8,10 @@ import numpy as np
 import pytest
 
 from forest_carbon.config import AppConfig
-from forest_carbon.pipelines.npp_trends import _trend_metrics, run as run_npp
+from forest_carbon.pipelines.npp_trends import _trend_metrics
+from forest_carbon.pipelines.npp_trends import run as run_npp
 from forest_carbon.raster_utils import open_raster
 from forest_carbon.runtime import create_run_context
-
 
 # ---------------------------------------------------------------------------
 # Unit tests for _trend_metrics
@@ -67,7 +68,8 @@ def test_npp_trends_produces_p_value_raster(minimal_config: AppConfig) -> None:
     ctx = create_run_context(minimal_config)
     state: dict[str, Path] = {}
     run_npp(minimal_config, ctx, state)
-    p_val_path = ctx.rasters_dir / "NPP_trends" / "NPP_Mann_Kendall_P_Value_2014-2024.tif"
+    yr_range = f"{minimal_config.science.npp_start_year}-{minimal_config.science.npp_end_year}"
+    p_val_path = ctx.rasters_dir / "NPP_trends" / f"NPP_Mann_Kendall_P_Value_{yr_range}.tif"
     assert p_val_path.exists()
 
 
@@ -80,7 +82,8 @@ def test_npp_trends_produces_national_average_csv(minimal_config: AppConfig) -> 
     import pandas as pd
 
     df = pd.read_csv(csv_path)
-    assert len(df) == 11  # 2014–2024 inclusive
+    n_years = minimal_config.science.npp_end_year - minimal_config.science.npp_start_year + 1
+    assert len(df) == n_years
 
 
 def test_npp_trends_slope_raster_has_finite_pixels(minimal_config: AppConfig) -> None:

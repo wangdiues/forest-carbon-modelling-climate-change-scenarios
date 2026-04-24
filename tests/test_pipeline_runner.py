@@ -1,14 +1,11 @@
 """Tests for pipeline_runner.py — stage normalization and pipeline execution."""
 from __future__ import annotations
 
-from pathlib import Path
-from unittest.mock import MagicMock, patch
-
 import pytest
+from rasterio.errors import RasterioIOError
 
-from forest_carbon.pipeline_runner import STAGE_FUNCTIONS, normalize_stages, run_pipeline
 from forest_carbon.constants import PIPELINE_STAGES
-
+from forest_carbon.pipeline_runner import STAGE_FUNCTIONS, normalize_stages, run_pipeline
 
 # ---------------------------------------------------------------------------
 # normalize_stages
@@ -94,5 +91,5 @@ def test_run_pipeline_skip_preflight_does_not_raise_on_bad_paths(minimal_config)
     )
     # With skip_preflight=True the pipeline tries to run and then fails at
     # the stage level (file not found), not at the preflight level.
-    with pytest.raises(Exception):
+    with pytest.raises(RasterioIOError):
         run_pipeline(bad, stages=["agb_projection"], skip_preflight=True)

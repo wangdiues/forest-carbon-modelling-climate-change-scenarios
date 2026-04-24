@@ -47,7 +47,12 @@ from rasterio.features import rasterize
 
 from ..config import AppConfig
 from ..plots import save_raster_map
-from ..raster_utils import align_raster_to_reference, open_raster, pixel_area_array_hectares, write_raster
+from ..raster_utils import (
+    align_raster_to_reference,
+    open_raster,
+    pixel_area_array_hectares,
+    write_raster,
+)
 from ..runtime import RunContext
 
 LOGGER = logging.getLogger(__name__)
@@ -65,11 +70,7 @@ def _forest_mask_from_shapefile(config: AppConfig, reference) -> np.ndarray:
     else:
         forest_gdf = gdf.copy()
     forest_gdf = forest_gdf.to_crs(reference.crs)
-    shapes = (
-        (geom, 1)
-        for geom in forest_gdf.geometry
-        if geom is not None
-    )
+    shapes = ((geom, 1) for geom in forest_gdf.geometry if geom is not None)
     mask = rasterize(
         shapes=shapes,
         out_shape=(reference.height, reference.width),
@@ -77,7 +78,7 @@ def _forest_mask_from_shapefile(config: AppConfig, reference) -> np.ndarray:
         fill=0,
         dtype="uint8",
     )
-    return mask.astype(bool)
+    return np.asarray(mask, dtype=bool)
 
 
 def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[str, Path]:
@@ -91,7 +92,8 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         Active run context (output directories, artifact registry).
     state:
         Shared pipeline state dictionary; updated with ``"disturbance_prob"``,
-        ``"forest_loss_carbon"``, and ``"fire_carbon"`` on success.
+        ``"forest_loss_carbon"``, ``"fire_carbon"``, and
+        ``"disturbance_summary"`` on success.
 
     Returns
     -------
@@ -102,9 +104,7 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     LOGGER.info("Running %s", stage)
 
     agb_ref = open_raster(config.resolve_path(config.rasters.agb_2020))
-    agb_2014_r = align_raster_to_reference(
-        config.resolve_path(config.rasters.agb_2014), agb_ref
-    )
+    agb_2014_r = align_raster_to_reference(config.resolve_path(config.rasters.agb_2014), agb_ref)
     agb_2014 = agb_2014_r.data[0]
     agb_2020 = agb_ref.data[0]
 
@@ -190,18 +190,26 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
         return float(np.nansum(arr_tCha * pixel_area_ha) / 1e6)
 
     summary_rows = [
-        {"disturbance_type": "forest_loss",
-         "total_carbon_MtC": _total_MtC(loss_carbon_tCha),
-         "total_co2eq_MtCO2": _total_MtC(loss_co2_tCO2ha)},
-        {"disturbance_type": "fire",
-         "total_carbon_MtC": _total_MtC(fire_carbon_tCha),
-         "total_co2eq_MtCO2": _total_MtC(fire_carbon_tCha * co2_factor)},
-        {"disturbance_type": "litter",
-         "total_carbon_MtC": _total_MtC(litter_arr),
-         "total_co2eq_MtCO2": _total_MtC(litter_arr * co2_factor)},
-        {"disturbance_type": "deadwood",
-         "total_carbon_MtC": _total_MtC(deadwood_arr),
-         "total_co2eq_MtCO2": _total_MtC(deadwood_arr * co2_factor)},
+        {
+            "disturbance_type": "forest_loss",
+            "total_carbon_MtC": _total_MtC(loss_carbon_tCha),
+            "total_co2eq_MtCO2": _total_MtC(loss_co2_tCO2ha),
+        },
+        {
+            "disturbance_type": "fire",
+            "total_carbon_MtC": _total_MtC(fire_carbon_tCha),
+            "total_co2eq_MtCO2": _total_MtC(fire_carbon_tCha * co2_factor),
+        },
+        {
+            "disturbance_type": "litter",
+            "total_carbon_MtC": _total_MtC(litter_arr),
+            "total_co2eq_MtCO2": _total_MtC(litter_arr * co2_factor),
+        },
+        {
+            "disturbance_type": "deadwood",
+            "total_carbon_MtC": _total_MtC(deadwood_arr),
+            "total_co2eq_MtCO2": _total_MtC(deadwood_arr * co2_factor),
+        },
     ]
 
     LOGGER.info(
@@ -280,15 +288,19 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
 
     # Register artifacts
     for name, path, desc, units in [
-        ("forest_loss_carbon", loss_path,     "Forest loss carbon raster",       "tC/ha"),
-        ("fire_carbon",        fire_path_out, "Fire combustion carbon raster",   "tC/ha"),
-        ("disturbance_prob",   dist_prob_path,"Disturbance probability raster",  ""),
-        ("litter_carbon",      litter_path,   "Litter carbon raster (IPCC Tier 1)", "tC/ha"),
-        ("deadwood_carbon",    deadwood_path, "Deadwood carbon raster (IPCC Tier 1)", "tC/ha"),
+        ("forest_loss_carbon", loss_path, "Forest loss carbon raster", "tC/ha"),
+        ("fire_carbon", fire_path_out, "Fire combustion carbon raster", "tC/ha"),
+        ("disturbance_prob", dist_prob_path, "Disturbance probability raster", ""),
+        ("litter_carbon", litter_path, "Litter carbon raster (IPCC Tier 1)", "tC/ha"),
+        ("deadwood_carbon", deadwood_path, "Deadwood carbon raster (IPCC Tier 1)", "tC/ha"),
     ]:
         context.register_artifact(
-            name=name, path=path, stage=stage,
-            artifact_type="raster", units=units, description=desc,
+            name=name,
+            path=path,
+            stage=stage,
+            artifact_type="raster",
+            units=units,
+            description=desc,
         )
     context.register_artifact(
         name="disturbance_summary",
@@ -299,21 +311,28 @@ def run(config: AppConfig, context: RunContext, state: dict[str, Path]) -> dict[
     )
     for name, path in [
         ("forest_loss_carbon_map", map_loss_path),
-        ("fire_carbon_map",        map_fire_path),
-        ("disturbance_prob_map",   map_prob_path),
+        ("fire_carbon_map", map_fire_path),
+        ("disturbance_prob_map", map_prob_path),
     ]:
         context.register_artifact(
-            name=name, path=path, stage=stage,
-            artifact_type="figure", description=f"Map: {name.replace('_', ' ')}.",
+            name=name,
+            path=path,
+            stage=stage,
+            artifact_type="figure",
+            description=f"Map: {name.replace('_', ' ')}.",
         )
 
-    state.update({
-        "disturbance_prob":   dist_prob_path,
-        "forest_loss_carbon": loss_path,
-        "fire_carbon":        fire_path_out,
-    })
+    state.update(
+        {
+            "disturbance_prob": dist_prob_path,
+            "forest_loss_carbon": loss_path,
+            "fire_carbon": fire_path_out,
+            "disturbance_summary": summary_csv_path,
+        }
+    )
     return {
-        "disturbance_prob":   dist_prob_path,
+        "disturbance_prob": dist_prob_path,
         "forest_loss_carbon": loss_path,
-        "fire_carbon":        fire_path_out,
+        "fire_carbon": fire_path_out,
+        "disturbance_summary": summary_csv_path,
     }
